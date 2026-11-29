@@ -37,7 +37,8 @@ import java.text.DecimalFormat
 
 private data class Track(
     val uri: Uri, val name: String, val path: String, val size: Long,
-    val artist: String, val title: String, val album: String, val bitrate: Long,
+    val artist: String, val title: String, val album: String, val year: String,
+    val genre: String, val trackNumber: String, val bitrate: Long,
     val sha256: String, val duplicate: Boolean = false, val original: Boolean = false
 )
 
@@ -75,9 +76,9 @@ private fun FinderApp(context: Context) {
         if (uri != null) {
             runCatching {
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { out ->
-                    out.appendLine("filename;path;title;artist;album;size_bytes;bitrate;sha256;classification")
+                    out.appendLine("filename;path;title;artist;album;year;genre;track_number;size_bytes;bitrate;sha256;classification")
                     tracks.forEach { t ->
-                        val values = listOf(t.name, t.path, t.title, t.artist, t.album, t.size.toString(), t.bitrate.toString(), t.sha256,
+                        val values = listOf(t.name, t.path, t.title, t.artist, t.album, t.year, t.genre, t.trackNumber, t.size.toString(), t.bitrate.toString(), t.sha256,
                             if (!t.duplicate) "BRAK DUPLIKATÓW" else if (t.original) "ORYGINAŁ" else "DUPLIKAT")
                         out.appendLine(values.joinToString(";") { "\"" + it.replace("\"", "\"\"") + "\"" })
                     }
@@ -116,8 +117,8 @@ private fun FinderApp(context: Context) {
                         Spacer(Modifier.height(6.dp))
                         Text(folderUri?.lastPathSegment ?: "Nie wybrano folderu", color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { folderPicker.launch(folderUri) }, modifier = Modifier.weight(1f)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Button(onClick = { folderPicker.launch(folderUri) }, modifier = Modifier.widthIn(min = 116.dp)) {
                                 Icon(Icons.Rounded.FolderOpen, null); Spacer(Modifier.width(5.dp)); Text("Folder")
                             }
                             OutlinedButton(enabled = folderUri != null && !scanning, onClick = {
@@ -144,7 +145,7 @@ private fun FinderApp(context: Context) {
                                         scanning = false
                                     }
                                 }
-                            }, modifier = Modifier.weight(1f)) {
+                            }, modifier = Modifier.widthIn(min = 116.dp)) {
                                 Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(5.dp)); Text(if (scanning) "Skanuję…" else "Skanuj")
                             }
                         }
@@ -176,11 +177,31 @@ private fun FinderApp(context: Context) {
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    OutlinedButton(onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.widthIn(min = 116.dp)) {
                         Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(5.dp)); Text("Eksport CSV")
                     }
-                    OutlinedButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = {
+                        val tree = folderUri ?: return@OutlinedButton
+                        scope.launch {
+                            val renamed = withContext(Dispatchers.IO) {
+                                tracks.map { track ->
+                                    val doc = findDocumentByRelativePath(context, tree, track.path)
+                                    val updated = doc?.let { renameDocumentToTitle(it, track.title) }
+                                    if (updated != null) {
+                                        val parentPath = track.path.substringBeforeLast('/', "")
+                                        val newName = updated.name ?: track.name
+                                        track.copy(uri = updated.uri, name = newName, path = if (parentPath.isBlank()) newName else "$parentPath/$newName")
+                                    } else track
+                                }
+                            }
+                            tracks = renamed
+                            status = "Sprawdzono nazwy na podstawie tagów: " + renamed.size + " plików."
+                        }
+                    }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.widthIn(min = 116.dp)) {
+                        Icon(Icons.Rounded.DriveFileRenameOutline, null); Spacer(Modifier.width(5.dp)); Text("Nazwy z tagów")
+                    }
+                    OutlinedButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.widthIn(min = 96.dp)) {
                         Icon(Icons.Rounded.Deselect, null); Spacer(Modifier.width(5.dp)); Text("Odznacz")
                     }
                 }
@@ -222,7 +243,14 @@ private fun TrackRow(track: Track, checked: Boolean, panel: Color, fg: Color, mu
         Checkbox(checked, onCheckedChange = { onClick() })
         Column(Modifier.weight(1f)) {
             Text(track.title.ifBlank { track.name }, color = fg, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { track.path }, color = muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Tag MP3: " + listOf(
+                track.title.takeIf { it.isNotBlank() }?.let { "Tytuł: $it" },
+                track.artist.takeIf { it.isNotBlank() }?.let { "Wykonawca: $it" },
+                track.album.takeIf { it.isNotBlank() }?.let { "Album: $it" },
+                track.year.takeIf { it.isNotBlank() }?.let { "Rok: $it" },
+                track.genre.takeIf { it.isNotBlank() }?.let { "Gatunek: $it" },
+                track.trackNumber.takeIf { it.isNotBlank() }?.let { "Nr: $it" }
+            ).filterNotNull().joinToString(" • ").ifBlank { "brak odczytanych tagów" }, color = muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(if (!track.duplicate) "BRAK DUPLIKATÓW" else if (track.original) "ORYGINAŁ — grupa duplikatów" else "DUPLIKAT — identyczny plik", color = if (track.duplicate) Color(0xFFFFC56C) else Color(0xFF68CFA7), fontSize = 10.sp)
         }
         Text(DecimalFormat("0.0").format(track.size / 1048576.0) + " MB", color = muted, fontSize = 11.sp)
@@ -257,6 +285,9 @@ private suspend fun scanFolder(
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty(),
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty(),
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty(),
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR).orEmpty(),
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty(),
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).orEmpty(),
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L,
                 hash
             )
@@ -292,9 +323,17 @@ private suspend fun scanFolder(
 }
 
 
+private fun findDocumentByRelativePath(context: Context, treeUri: Uri, relativePath: String): DocumentFile? {
+    val segments = relativePath.split('/').filter { it.isNotBlank() }
+    if (segments.isEmpty()) return null
+    var current = DocumentFile.fromTreeUri(context, treeUri) ?: return null
+    for (segment in segments) current = current.findFile(segment) ?: return null
+    return current
+}
+
 private fun renameDocumentToTitle(file: DocumentFile, title: String): DocumentFile? {
     val safe = title.filter { it.code >= 32 && it !in "<>:\"/\\\\|?*" }
-        .split(Regex("\\\\s+")).joinToString(" ")
+        .split(Regex("\\s+")).joinToString(" ")
         .trim().trimEnd('.', ' ')
         .take(180).trimEnd('.', ' ')
     if (safe.isBlank() || safe == "." || safe == "..") return null
