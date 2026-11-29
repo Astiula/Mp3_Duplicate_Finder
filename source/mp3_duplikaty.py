@@ -595,11 +595,11 @@ class App:
         scan_buttons = ttk.Frame(scan, style="RibbonGroup.TFrame")
         scan_buttons.pack(fill="x")
         self.scan_btn = ttk.Button(scan_buttons, text=tr("▶  Skanuj"), command=self.start_scan,
-                                   style="Scan.TButton" if self.design == "glassy_modern" else "Primary.TButton")
+                                   width=14, style="Scan.TButton" if self.design == "glassy_modern" else "Primary.TButton")
         self.scan_btn.pack(side="left", fill="x", expand=True)
-        self.stop_btn = ttk.Button(scan_buttons, text=tr("■  Stop"), command=self.stop_scan,
-                                   style="Stop.TButton" if self.design == "glassy_modern" else "Danger.TButton", state="disabled")
-        self.stop_btn.pack(side="left", padx=(5, 0))
+        self.stop_btn = ttk.Button(scan_buttons, text="■  Stop", command=self.stop_scan,
+                                   width=8, style="Stop.TButton" if self.design == "glassy_modern" else "Danger.TButton", state="disabled")
+        self.stop_btn.pack(side="left", padx=(7, 0))
 
         # Group 3 — export.
         export = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
@@ -621,10 +621,10 @@ class App:
         audio_row = ttk.Frame(audio, style="RibbonGroup.TFrame")
         audio_row.pack(fill="x", expand=True, pady=(4, 0))
         self.play_btn = ttk.Button(audio_row, text="🎵  " + tr("Odsłuch 15 s"), command=self.play_selected,
-                                   style="Play.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton")
+                                   width=14, style="Play.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton")
         self.play_btn.pack(side="left", fill="x", expand=True, padx=(0, 3))
         self.stop_play_btn = ttk.Button(audio_row, text="⏹  " + tr("Stop audio"), command=self.stop_playback,
-                                        style="RibbonSmall.TButton", state="disabled")
+                                        width=11, style="RibbonSmall.TButton", state="disabled")
         self.stop_play_btn.pack(side="left", fill="x", expand=True, padx=3)
         ttk.Button(audio_row, text="📂  " + tr("Otwórz folder"), command=self.open_location,
                    style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(side="left", fill="x", expand=True, padx=(3, 0))
@@ -944,14 +944,13 @@ class App:
                     if len(self.tree.item(i, "values")) > 4}
         candidates = [item for item in self.scanned_items
             if (not selected or str(item["path"]) in selected)
-            and item.get("fp") and Path(item["path"]).is_file()
-            and any(not item.get("tags", {}).get(k) for k in ("TIT2","TPE1","TALB","TRCK","TDRC","TCON"))]
+            and item.get("fp") and Path(item["path"]).is_file()]
         if not candidates:
-            messagebox.showinfo(APP_TITLE, "Nie znaleziono plików z brakującymi tagami.")
+            messagebox.showinfo(APP_TITLE, "Nie znaleziono plików do sprawdzenia.")
             return
         if not messagebox.askyesno(APP_TITLE,
-            f"Do sprawdzenia: {len(candidates)} plików. Zostaną uzupełnione wyłącznie puste tagi. "
-            "Istniejące dane nie będą nadpisywane. Kontynuować?"):
+            f"Do sprawdzenia: {len(candidates)} plików. Program zmieni nazwy na podstawie istniejących tagów tytułu, "
+            "a z internetu uzupełni wyłącznie brakujące tagi. Istniejące dane nie będą nadpisywane. Kontynuować?"):
             return
         fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
         if not fpcalc:
@@ -970,37 +969,62 @@ class App:
         total = len(candidates)
         for item in candidates:
             path = Path(item["path"])
-            stage = "generowanie fingerprintu"
+            stage = "odczyt tagów MP3"
+            renamed = False
             try:
-                duration, _raw_fingerprint = item["fp"]
-                fingerprint = encoded_chromaprint(path, fpcalc)
-                stage = "zapytanie do AcoustID"
-                score, match = acoustid_lookup(api_key, duration, fingerprint)
-                if not match or score < 0.80 or not match.get("id"):
-                    unmatched += 1
-                else:
-                    stage = "pobieranie danych z MusicBrainz"
-                    metadata = metadata_from_recording(musicbrainz_recording(match["id"]))
-                    if not metadata.get("title") or not metadata.get("artist"):
+                # Read from disk; scan-cache tags may be stale after an earlier completion.
+                tags = read_id3_tags(path)
+                item["tags"] = tags
+                title = tags.get("TIT2", "")
+                if title:
+                    stage = "zmiana nazwy na podstawie tagu tytułu"
+                    new_path = rename_mp3_to_title(path, title)
+                    if new_path != path:
+                        old_path = str(path)
+                        path = new_path
+                        item["path"] = str(new_path)
+                        renamed = True
+                        self.events.put(("file_renamed", old_path, str(new_path)))
+
+                missing_tags = any(not tags.get(k) for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON"))
+                if missing_tags:
+                    stage = "generowanie fingerprintu"
+                    duration, _raw_fingerprint = item["fp"]
+                    fingerprint = encoded_chromaprint(path, fpcalc)
+                    stage = "zapytanie do AcoustID"
+                    score, match = acoustid_lookup(api_key, duration, fingerprint)
+                    if not match or score < 0.80 or not match.get("id"):
                         unmatched += 1
                     else:
-                        stage = "pobieranie okładki"
-                        cover, mime = fetch_cover_art(metadata.get("release_id"))
-                        stage = "zapis tagów ID3"
-                        changed = fill_missing_id3_tags(path, metadata, cover, mime)
-                        # Rename from the authoritative MusicBrainz track title.
-                        # Never overwrite an existing file; collisions get a numbered suffix.
-                        new_path = rename_mp3_to_title(path, metadata.get("title", ""))
-                        if new_path != path:
-                            old_path = str(path)
-                            path = new_path
-                            item["path"] = str(new_path)
-                            self.events.put(("file_renamed", old_path, str(new_path)))
-                        if changed:
-                            updated += 1
-                            item["tags"] = read_id3_tags(path)
-                        else:
+                        stage = "pobieranie danych z MusicBrainz"
+                        metadata = metadata_from_recording(musicbrainz_recording(match["id"]))
+                        if not metadata.get("title") or not metadata.get("artist"):
                             unmatched += 1
+                        else:
+                            stage = "pobieranie okładki"
+                            cover, mime = fetch_cover_art(metadata.get("release_id"))
+                            stage = "zapis tagów ID3"
+                            changed = fill_missing_id3_tags(path, metadata, cover, mime)
+                            tags = read_id3_tags(path)
+                            item["tags"] = tags
+                            # Existing ID3 title wins; never replace it with a different online title.
+                            stage = "zmiana nazwy na podstawie tagu tytułu"
+                            new_path = rename_mp3_to_title(path, tags.get("TIT2") or metadata.get("title", ""))
+                            if new_path != path:
+                                old_path = str(path)
+                                path = new_path
+                                item["path"] = str(new_path)
+                                renamed = True
+                                self.events.put(("file_renamed", old_path, str(new_path)))
+                            if changed or renamed:
+                                updated += 1
+                            else:
+                                unmatched += 1
+                elif renamed:
+                    updated += 1
+
+                item["tags"] = read_id3_tags(path)
+                self.events.put(("file_metadata_updated", str(path), tag_summary(item)))
             except Exception as exc:
                 detail = f"{path.name} — etap: {stage} — {type(exc).__name__}: {exc}"
                 error_details.append(detail)
@@ -1217,6 +1241,14 @@ class App:
                     self.play_btn.configure(state="normal")
                     self.stop_play_btn.configure(state="disabled")
                     self.status.set(msg[1])
+                elif msg[0] == "file_metadata_updated":
+                    _, updated_path, tag_text = msg
+                    for iid in self.tree.get_children():
+                        values = list(self.tree.item(iid, "values"))
+                        if len(values) > 5 and values[4] == updated_path:
+                            values[5] = tag_text
+                            self.tree.item(iid, values=values)
+                            break
                 elif msg[0] == "file_renamed":
                     _, old_path, new_path = msg
                     for iid in self.tree.get_children():
@@ -1292,6 +1324,7 @@ class App:
                         self.tree.selection_set(auto_select)
                     selected_files = len({self.tree.item(iid, "values")[4] for iid in auto_select})
                     duplicate_files = len(result_by_path)
+                    self._fit_tree_columns()
                     self.count_label.configure(text=f"{len(inventory)} plików · {duplicate_files} w grupach duplikatów · zaznaczono {selected_files}")
                     if self.design == "dashboard":
                         self.dashboard_status.set("ZATRZYMANO" if cancelled else "ZAKOŃCZONO")
@@ -1314,6 +1347,29 @@ class App:
             except Exception:
                 pass
         self.root.after(100, self._poll)
+
+    def _fit_tree_columns(self):
+        """Size columns to headings and visible data, with practical width limits."""
+        try:
+            import tkinter.font as tkfont
+            font = tkfont.nametofont("TkDefaultFont")
+            limits = {"kind": (150, 320), "similarity": (72, 110),
+                      "quality": (100, 150), "size": (70, 105),
+                      "path": (180, 620), "tags": (160, 520)}
+            headings = {"kind": "RODZAJ DOPASOWANIA", "similarity": "ZGODNOŚĆ",
+                        "quality": "JAKOŚĆ MP3", "size": "ROZMIAR",
+                        "path": "LOKALIZACJA PLIKU", "tags": "TAG MP3"}
+            children = self.tree.get_children("")
+            for index, column in enumerate(self.tree["columns"]):
+                low, high = limits[column]
+                measured = font.measure(headings[column]) + 30
+                for iid in children[:250]:
+                    values = self.tree.item(iid, "values")
+                    if index < len(values):
+                        measured = max(measured, font.measure(str(values[index])) + 24)
+                self.tree.column(column, width=max(low, min(high, measured)))
+        except Exception:
+            pass
 
     def select_suggested_duplicates(self):
         """Select only duplicate copies; canonical originals are never selected."""
@@ -1564,6 +1620,7 @@ class App:
                     self.save_settings()
             except (ValueError, OSError):
                 pass
+        self._fit_tree_columns()
         self.count_label.configure(text=f"Wczytano bazę: {len(imported)} plików · w grupach duplikatów: {len(imported_result_by_path)}")
         valid_paths = sum(1 for item in imported if item["path"].is_file())
         self.scan_counts.set(f"Baza CSV: {len(imported)}  |  Pliki dostępne: {valid_paths}")
