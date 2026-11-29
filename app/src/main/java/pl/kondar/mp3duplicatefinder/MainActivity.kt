@@ -126,7 +126,8 @@ private fun FinderApp(context: Context) {
                                 Icon(Icons.Rounded.FolderOpen, null); Spacer(Modifier.width(5.dp)); Text("Folder")
                             }
                             PressFeedbackButton(outlined = true, enabled = folderUri != null && !scanning, onClick = {
-                                val uri = folderUri ?: return@PressFeedbackButton
+                                val uri = folderUri
+                                if (uri != null) {
                                 scanning = true; progress = 0f; status = "Przygotowywanie skanowania…"
                                 tracks = emptyList()
                                 selected = emptySet()
@@ -148,6 +149,7 @@ private fun FinderApp(context: Context) {
                                     } finally {
                                         scanning = false
                                     }
+                                }
                                 }
                             }, modifier = Modifier.widthIn(min = 116.dp)) {
                                 Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(5.dp)); Text(if (scanning) "Skanuję…" else "Skanuj")
