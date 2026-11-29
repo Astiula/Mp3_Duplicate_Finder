@@ -11,6 +11,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -118,10 +122,10 @@ private fun FinderApp(context: Context) {
                         Text(folderUri?.lastPathSegment ?: "Nie wybrano folderu", color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                         Spacer(Modifier.height(12.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Button(onClick = { folderPicker.launch(folderUri) }, modifier = Modifier.widthIn(min = 116.dp)) {
+                            PressFeedbackButton(onClick = { folderPicker.launch(folderUri) }, modifier = Modifier.widthIn(min = 116.dp)) {
                                 Icon(Icons.Rounded.FolderOpen, null); Spacer(Modifier.width(5.dp)); Text("Folder")
                             }
-                            OutlinedButton(enabled = folderUri != null && !scanning, onClick = {
+                            PressFeedbackButton(outlined = true, enabled = folderUri != null && !scanning, onClick = {
                                 val uri = folderUri ?: return@OutlinedButton
                                 scanning = true; progress = 0f; status = "Przygotowywanie skanowania…"
                                 tracks = emptyList()
@@ -178,11 +182,11 @@ private fun FinderApp(context: Context) {
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.widthIn(min = 116.dp)) {
+                    PressFeedbackButton(outlined = true, onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.widthIn(min = 116.dp)) {
                         Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(5.dp)); Text("Eksport CSV")
                     }
-                    OutlinedButton(onClick = {
-                        val tree = folderUri ?: return@OutlinedButton
+                    PressFeedbackButton(outlined = true, onClick = {
+                        val tree = folderUri ?: return@PressFeedbackButton
                         scope.launch {
                             val renamed = withContext(Dispatchers.IO) {
                                 tracks.map { track ->
@@ -201,7 +205,7 @@ private fun FinderApp(context: Context) {
                     }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.widthIn(min = 116.dp)) {
                         Icon(Icons.Rounded.DriveFileRenameOutline, null); Spacer(Modifier.width(5.dp)); Text("Nazwy z tagów")
                     }
-                    OutlinedButton(onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.widthIn(min = 96.dp)) {
+                    PressFeedbackButton(outlined = true, onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.widthIn(min = 96.dp)) {
                         Icon(Icons.Rounded.Deselect, null); Spacer(Modifier.width(5.dp)); Text("Odznacz")
                     }
                 }
@@ -219,6 +223,52 @@ private fun FinderApp(context: Context) {
             }, confirmButton = { TextButton(onClick = { prefs.edit().putString("acoustid_key", apiKey.trim()).apply(); showSettings = false }) { Text("Zapisz") } },
                 dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Anuluj") } })
         }
+    }
+}
+
+
+@Composable
+private fun PressFeedbackButton(
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    outlined: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressedColor by animateColorAsState(
+        targetValue = if (pressed) Color(0xFF9BE5FF) else if (outlined) Color.Transparent else MaterialTheme.colorScheme.primary,
+        label = "button-press-color"
+    )
+    val contentColor = if (pressed) Color(0xFF10243A) else if (outlined) MaterialTheme.colorScheme.primary else Color.White
+    val borderColor = if (pressed) Color(0xFFB8EDFF) else MaterialTheme.colorScheme.primary
+    if (outlined) {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            interactionSource = interaction,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = pressedColor,
+                contentColor = contentColor,
+                disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            ),
+            border = BorderStroke(1.dp, borderColor),
+            content = content
+        )
+    } else {
+        Button(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            interactionSource = interaction,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = pressedColor,
+                contentColor = contentColor
+            ),
+            content = content
+        )
     }
 }
 
