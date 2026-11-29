@@ -793,7 +793,13 @@ class App:
             for name, color in colors.items():
                 self.style.configure(name + ".TButton", background=color, foreground="#FFFFFF",
                                      padding=(10, 8), borderwidth=0, font=(base_font, 9, "bold"))
-                self.style.map(name + ".TButton", background=[("active", color)])
+                self.style.map(name + ".TButton",
+                               background=[("disabled", p["border"]),
+                                           ("pressed", "!disabled", "#65CFFF"),
+                                           ("active", "!disabled", "#9BE5FF")],
+                               foreground=[("disabled", p["muted"]),
+                                           ("pressed", "!disabled", "#10243A"),
+                                           ("active", "!disabled", "#10243A")])
         self.style.map("Primary.TButton", background=[("active", p["accent_hover"]), ("disabled", p["border"])])
         self.style.configure("Secondary.TButton", background=p["surface"], foreground=p["text"],
                              padding=(10, 8), borderwidth=1, bordercolor=p["border"])
