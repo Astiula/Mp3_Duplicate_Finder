@@ -1087,11 +1087,18 @@ class App:
         cached_items = cached_items or {}
         try:
             files = []
-            for candidate in folder.rglob("*"):
+            # Do not descend into folders reserved for duplicate files.
+            # Match folder names case-insensitively on every operating system.
+            excluded_folders = {"duplikaty", "duplicate"}
+            for current_root, dirnames, filenames in os.walk(folder):
                 if self.cancel_event.is_set():
                     break
-                if candidate.is_file() and candidate.suffix.lower() == ".mp3":
-                    files.append(candidate)
+                dirnames[:] = [name for name in dirnames
+                               if name.casefold() not in excluded_folders]
+                for filename in filenames:
+                    candidate = Path(current_root) / filename
+                    if candidate.suffix.lower() == ".mp3":
+                        files.append(candidate)
             files.sort(key=lambda p: str(p).casefold())
             self.events.put(("progress_init", len(files)))
             self.events.put(("status", f"Znaleziono {len(files)} plików MP3. Obliczanie odcisków audio…"))
