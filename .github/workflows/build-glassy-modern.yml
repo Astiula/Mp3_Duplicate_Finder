@@ -83,13 +83,100 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
           $exe = "dist/Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe"
           if (!(Test-Path $exe) -or (Get-Item $exe).Length -lt 1000000) { throw "Missing or invalid EXE" }
-          Get-FileHash $exe -Algorithm SHA256 | Format-List | Out-File "dist/SHA256.txt"
+ 
+      - name: Package documentation and licenses
+        shell: pwsh
+        run: |
+          @'
+          MP3 DUPLIKATY - instrukcja
+          ==========================
+
+          Program dla Windows 10/11 do wyszukiwania identycznych plików MP3 i
+          podobnych nagrań po ponownym kodowaniu z użyciem Chromaprint.
+
+          Użycie:
+          1. Uruchom Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe.
+          2. Wybierz folder z muzyką.
+          3. Ustaw próg zgodności fingerprintu (domyślnie 0.82).
+          4. Kliknij Skanuj MP3.
+          5. Zaznacz wyniki do przeniesienia lub wyeksportuj raport CSV.
+
+          Program ma jasny i ciemny motyw (wybor zapamietywany automatycznie)
+          oraz okno O programie z informacja o autorze i licencjach.
+
+          Program nie usuwa plikow automatycznie. Przenoszenie wymaga
+          zaznaczenia plikow i potwierdzenia. Wyniki podobienstwa nalezy
+          zweryfikowac przed przeniesieniem.
+          '@ | Set-Content -Encoding utf8 "dist/README.txt"
+          $lic = Get-ChildItem ffmpeg_extract -Filter "LICENSE*" -Recurse | Select-Object -First 1
+          if ($lic) { Copy-Item $lic.FullName "dist/FFMPEG_LICENSE.txt" }
+          else { Invoke-WebRequest -Uri "https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/COPYING.GPLv3" -OutFile "dist/FFMPEG_LICENSE.txt" }
+
+      - name: Add third-party notices
+        shell: pwsh
+        run: |
+          @'
+          Third-party components included in the Windows build:
+
+          FFmpeg Windows essentials build by Gyan Doshi
+          Distribution page: https://www.gyan.dev/ffmpeg/builds/
+          Build archive: ffmpeg-release-essentials.zip
+          The Gyan essentials build is GPLv3. Build/source details: https://www.gyan.dev/ffmpeg/builds/
+          FFmpeg legal information: https://ffmpeg.org/legal.html
+
+          Chromaprint / fpcalc 1.6.1
+          Project: https://github.com/acoustid/chromaprint
+          License: LGPL-2.1 (Chromaprint source also includes MIT-licensed portions)
+          License text: https://github.com/acoustid/chromaprint/blob/v1.6.1/LICENSE.md
+          Release: https://github.com/acoustid/chromaprint/releases/tag/v1.6.1
+
+          Application source:
+          Copyright © 2026 Konrad Astachow (Kondar), all rights reserved.
+          Application source is proprietary; this notice does not change the
+          separate licenses applicable to FFmpeg and Chromaprint.
+          '@ | Set-Content -Encoding utf8 "dist/THIRD_PARTY_NOTICES.txt"
+
+      - name: Include Chromaprint license and app notice
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/acoustid/chromaprint/v1.6.1/LICENSE.md" -OutFile "dist/CHROMAPRINT_LICENSE.txt"
+          @'
+          Mp3 Duplicate Finder
+          Copyright © 2026 Konrad Astachow (Kondar). All rights reserved.
+
+          The application source is proprietary. No open-source license is
+          granted for the application source by this notice.
+
+          Third-party components are separately licensed:
+          - FFmpeg Windows essentials build: GPLv3
+          - Chromaprint / fpcalc 1.6.1: LGPL-2.1, with MIT-licensed portions
+          See THIRD_PARTY_NOTICES.txt and the accompanying component license
+          files for details.
+          '@ | Set-Content -Encoding utf8 "dist/APP_LICENSE.txt"
+
+      - name: Verify package and create checksums
+        shell: pwsh
+        run: |
+          @'
+          SECURITY AND VERIFICATION
+          Download only from the official GitHub repository Actions artifact.
+          Verify files against SHA256SUMS.txt before running.
+          File moving requires explicit user confirmation.
+          Third-party component licenses are included.
+          An unsigned build may trigger SmartScreen.
+          '@ | Set-Content -Encoding utf8 dist/SECURITY.txt
+          $required = @("APP_LICENSE.txt", "CHROMAPRINT_LICENSE.txt", "FFMPEG_LICENSE.txt", "README.txt", "SECURITY.txt", "THIRD_PARTY_NOTICES.txt", "Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe")
+          foreach ($name in $required) {
+            if (!(Test-Path "dist/$name") -or (Get-Item "dist/$name").Length -eq 0) { throw "Missing or empty package file: $name" }
+          }
+          Get-ChildItem dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" } |
+            Set-Content -Encoding ascii dist/SHA256SUMS.txt
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v7
         with:
           name: Mp3-Duplicate-Finder-1.5.12-Glassy-Modern
-          path: |
-            dist/Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe
-            dist/SHA256.txt
+          path: dist/
           if-no-files-found: error
