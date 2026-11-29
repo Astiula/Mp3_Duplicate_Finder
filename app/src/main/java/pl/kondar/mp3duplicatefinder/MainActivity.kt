@@ -8,6 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import kotlinx.coroutines.delay
+import kotlin.math.sin
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +56,42 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { FinderApp(this) }
+    }
+}
+
+@Composable
+private fun HeaderEqualizer(active: Boolean, dark: Boolean, completed: Boolean) {
+    var phase by remember { mutableFloatStateOf(0f) }
+    var flash by remember { mutableStateOf(false) }
+    LaunchedEffect(completed) {
+        if (completed) {
+            flash = true
+            delay(1200)
+        }
+        flash = false
+    }
+    LaunchedEffect(active) {
+        while (true) {
+            delay(if (active) 50L else 100L)
+            phase = (phase + if (active) 0.19f else 0.17f) % (2f * Math.PI.toFloat())
+        }
+    }
+    Canvas(Modifier.fillMaxWidth().height(28.dp)) {
+        val step = minOf(7.dp.toPx(), size.width / 26f)
+        val amplitude = if (active) 1f else 0.55f
+        for (i in 0 until 25) {
+            val envelope = 0.45f + 0.55f * sin(Math.PI * (i + 1) / 26).toFloat()
+            val wave = 0.5f + 0.5f * sin(phase + i * 0.65f)
+            val h = 3.dp.toPx() + (size.height - 3.dp.toPx()) * envelope * amplitude * wave
+            val x = size.width / 2 + (i - 12) * step
+            val color = when {
+                flash -> if (dark) Color(0xFF48D6B0) else Color(0xFF16A36A)
+                dark -> if (i < 12) Color(0xFF58D8F5) else Color(0xFF65AFFF)
+                else -> if (i < 12) Color(0xFF0F9DAD) else Color(0xFF168BDB)
+            }
+            drawRoundRect(color, Offset(x - step * 0.29f, (size.height - h) / 2),
+                Size(step * 0.58f, h), CornerRadius(step * 0.29f))
+        }
     }
 }
 
@@ -114,7 +156,8 @@ private fun FinderApp(context: Context) {
                     }
                     IconButton(onClick = { showSettings = true }) { Icon(Icons.Rounded.Settings, "Ustawienia", tint = fg) }
                 }
-                Spacer(Modifier.height(16.dp))
+                HeaderEqualizer(scanning, dark, status.startsWith("Zakończono.") || status.startsWith("Odświeżono dane"))
+                Spacer(Modifier.height(8.dp))
                 GlassPanel(panel, Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Text("Biblioteka muzyczna", color = fg, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
