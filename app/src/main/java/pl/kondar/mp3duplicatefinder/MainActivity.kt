@@ -343,6 +343,10 @@ private fun TrackRow(track: Track, checked: Boolean, panel: Color, fg: Color, mu
 }
 
 
+private fun isExcludedDuplicateFolder(name: String): Boolean =
+    name.equals("duplikaty", ignoreCase = true) ||
+        name.equals("duplicate", ignoreCase = true)
+
 private fun refreshFolderMetadata(context: Context, treeUri: Uri, previous: List<Track>): List<Track> {
     val oldByUri = previous.associateBy { it.uri.toString() }
     val oldByPath = previous.associateBy { it.path.lowercase() }
@@ -354,7 +358,7 @@ private fun refreshFolderMetadata(context: Context, treeUri: Uri, previous: List
             val name = file.name.orEmpty()
             val relativePath = if (parentPath.isBlank()) name else "$parentPath/$name"
             if (file.isDirectory) {
-                walk(file, relativePath)
+                if (!isExcludedDuplicateFolder(name)) walk(file, relativePath)
             } else if (name.endsWith(".mp3", ignoreCase = true) && file.canRead()) {
                 val previousTrack = oldByUri[file.uri.toString()] ?: oldByPath[relativePath.lowercase()]
                 val retriever = MediaMetadataRetriever()
@@ -402,8 +406,11 @@ private suspend fun scanFolder(
     fun walk(dir: DocumentFile, parent: String) {
         dir.listFiles().forEach { child ->
             val relative = if (parent.isBlank()) child.name.orEmpty() else parent + "/" + child.name.orEmpty()
-            if (child.isDirectory) walk(child, relative)
-            else if (child.name?.endsWith(".mp3", true) == true) files += child to relative
+            if (child.isDirectory) {
+                if (!isExcludedDuplicateFolder(child.name.orEmpty())) walk(child, relative)
+            } else if (child.name?.endsWith(".mp3", true) == true) {
+                files += child to relative
+            }
         }
     }
     walk(root, "")
