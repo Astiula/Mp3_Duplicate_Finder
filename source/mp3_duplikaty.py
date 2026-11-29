@@ -932,19 +932,25 @@ class App:
             messagebox.showinfo(APP_TITLE, "Najpierw przeskanuj katalog MP3.")
             return
         api_key = self.acoustid_api_key.strip()
-        if not api_key:
-            messagebox.showinfo(APP_TITLE,
-                "Wymagany jest bezpłatny klucz AcoustID. Utwórz go na https://acoustid.org/new-application.")
-            api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
-            if not api_key or not api_key.strip():
-                return
-            self.acoustid_api_key = api_key.strip()
-            self.save_settings()
         selected = {self.tree.item(i, "values")[4] for i in self.tree.selection()
                     if len(self.tree.item(i, "values")) > 4}
         candidates = [item for item in self.scanned_items
             if (not selected or str(item["path"]) in selected)
             and item.get("fp") and Path(item["path"]).is_file()]
+        needs_online_lookup = any(
+            any(not read_id3_tags(item["path"]).get(k)
+                for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON"))
+            for item in candidates)
+        if needs_online_lookup and not api_key:
+            messagebox.showinfo(APP_TITLE,
+                "Do uzupełnienia brakujących tagów wymagany jest bezpłatny klucz AcoustID. "
+                "Utwórz go na https://acoustid.org/new-application.")
+            api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
+            if not api_key or not api_key.strip():
+                return
+            self.acoustid_api_key = api_key.strip()
+            self.save_settings()
+        api_key = api_key or ""
         if not candidates:
             messagebox.showinfo(APP_TITLE, "Nie znaleziono plików do sprawdzenia.")
             return
