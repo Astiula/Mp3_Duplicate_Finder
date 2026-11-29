@@ -14,8 +14,11 @@ Artefakt: `app/build/outputs/apk/debug/app-debug.apk`.
 - Odczyt podstawowych tagów przez MediaMetadataRetriever.
 - SHA-256 i wykrywanie plików identycznych bajt po bajcie.
 - Wybór jednego oryginału według bitrate, rozmiaru i ścieżki.
-- Lista wszystkich plików, także bez duplikatów.
+- Lista wszystkich plików aktualizowana na bieżąco podczas skanowania, także bez duplikatów.
+- Szczegółowa prezentacja tagów MP3: tytuł, wykonawca, album, rok, gatunek i numer utworu.
+- Automatyczna zmiana nazwy pliku na podstawie istniejącego tagu tytułu podczas skanowania oraz osobna funkcja ponownego sprawdzenia nazw dla całej biblioteki.
 - Wyszukiwanie, zaznaczanie sugerowanych kopii, motyw jasny/ciemny.
+- Przyciski z minimalną szerokością; odstępy w paskach narzędzi dopasowują się do szerokości ekranu.
 - Eksport CSV przez systemowy selektor miejsca zapisu.
 - Pole klucza AcoustID zapisywane lokalnie w prywatnych preferencjach; klucz nie jest osadzony w APK.
 
