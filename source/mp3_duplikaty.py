@@ -935,11 +935,10 @@ class App:
             messagebox.showinfo(APP_TITLE, "Najpierw przeskanuj katalog MP3.")
             return
         api_key = self.acoustid_api_key.strip()
-        selected = {self.tree.item(i, "values")[4] for i in self.tree.selection()
-                    if len(self.tree.item(i, "values")) > 4}
+        # Process the complete scanned library. The results table may have
+        # suggested duplicates preselected, which must not restrict tag repair.
         candidates = [item for item in self.scanned_items
-            if (not selected or str(item["path"]) in selected)
-            and item.get("fp") and Path(item["path"]).is_file()]
+            if item.get("fp") and Path(item["path"]).is_file()]
         needs_online_lookup = any(
             any(not read_id3_tags(item["path"]).get(k)
                 for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON"))
