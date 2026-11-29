@@ -10,6 +10,7 @@ import csv
 import tempfile
 import ctypes
 import time
+import math
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -495,6 +496,8 @@ class App:
             self.folder.set(self.last_folder)
         self._build()
         self.apply_theme()
+        if self.design == "glassy_modern":
+            self._animate_equalizer()
         self.root.after(100, self._poll)
 
     def load_theme(self):
@@ -545,14 +548,25 @@ class App:
         titlebar.grid_columnconfigure(0, weight=1)
         ttk.Label(titlebar, text="MP3 DUPLICATE FINDER",
                   style="RibbonTitle.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(titlebar, text=f"v{APP_VERSION}", style="RibbonVersion.TLabel").grid(row=0, column=1, padx=(8, 16))
+        if self.design == "glassy_modern":
+            titlebar.grid_columnconfigure(0, weight=0)
+            titlebar.grid_columnconfigure(1, weight=1)
+            self.equalizer = tk.Canvas(titlebar, width=180, height=34,
+                                       highlightthickness=0, borderwidth=0)
+            self.equalizer.grid(row=0, column=1, sticky="ew", padx=12)
+            self.equalizer_bars = [self.equalizer.create_rectangle(0, 0, 0, 0, outline="")
+                                   for _ in range(25)]
+            self.equalizer_was_scanning = False
+            self.equalizer_success_until = 0.0
+        offset = 1 if self.design == "glassy_modern" else 0
+        ttk.Label(titlebar, text=f"v{APP_VERSION}", style="RibbonVersion.TLabel").grid(row=0, column=1 + offset, padx=(8, 16))
         self.theme_btn = ttk.Button(titlebar, text="🌙  " + tr("Tryb ciemny"),
                                     command=self.toggle_theme, width=15, style="RibbonSmall.TButton")
-        self.theme_btn.grid(row=0, column=2, padx=(0, 6))
+        self.theme_btn.grid(row=0, column=2 + offset, padx=(0, 6))
         ttk.Button(titlebar, text=tr("O programie"), command=self.show_about,
-                   width=12, style="RibbonSmall.TButton").grid(row=0, column=3, padx=(0, 6))
+                   width=12, style="RibbonSmall.TButton").grid(row=0, column=3 + offset, padx=(0, 6))
         ttk.Button(titlebar, text="❔  Pomoc", command=self.show_help,
-                   width=10, style="RibbonSmall.TButton").grid(row=0, column=4)
+                   width=10, style="RibbonSmall.TButton").grid(row=0, column=4 + offset)
 
         tabs = ttk.Frame(self.root, style="RibbonTabs.TFrame", padding=(14, 0, 14, 0))
         tabs.grid(row=1, column=0, sticky="ew")
@@ -721,6 +735,8 @@ class App:
         }
         p.update(design_colors.get(self.design, {}))
         self.root.configure(bg=p["bg"])
+        if hasattr(self, "equalizer"):
+            self.equalizer.configure(background=p["bg"])
         base_font = "Arial" if self.design == "classic" else "Segoe UI"
         self.style.configure(".", font=(base_font, 10))
         self.style.configure("App.TFrame", background=p["bg"])
@@ -808,6 +824,34 @@ class App:
                              padding=(10, 8), borderwidth=1, bordercolor=p["border"])
         self.style.map("Danger.TButton", background=[("active", p["border"])])
         self.theme_btn.configure(text=("☀️  " + tr("Tryb jasny")) if self.theme_name == "dark" else ("🌙  " + tr("Tryb ciemny")))
+
+    def _animate_equalizer(self):
+        """Decorative activity indicator; not a measured audio spectrum."""
+        canvas = self.equalizer
+        now = time.monotonic()
+        scanning = self.is_scanning
+        if self.equalizer_was_scanning and not scanning and not self.cancel_event.is_set():
+            self.equalizer_success_until = now + 1.2
+        self.equalizer_was_scanning = scanning
+        playing = not self.stop_play_btn.instate(("disabled",))
+        active = scanning or playing or self.tag_job_running
+        speed = 5.5 if playing else (3.8 if active else 1.7)
+        amplitude = 1.0 if active else 0.55
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        step = min(7.0, max(0.0, (width - 4) / 25))
+        dark = self.theme_name == "dark"
+        for i, bar in enumerate(self.equalizer_bars):
+            envelope = 0.45 + 0.55 * math.sin(math.pi * (i + 1) / 26)
+            wave = 0.5 + 0.5 * math.sin(now * speed + i * 0.65 + 0.8 * math.sin(now * 1.3 + i))
+            h = min(height, 3 + max(0, height - 5) * envelope * amplitude * wave)
+            x = width / 2 + (i - 12) * step
+            color = ("#48D6B0" if dark else "#16A36A") if now < self.equalizer_success_until else (
+                ("#58D8F5" if i < 12 else "#65AFFF") if dark else
+                ("#0F9DAD" if i < 12 else "#168BDB"))
+            canvas.coords(bar, x - step * 0.29, (height - h) / 2,
+                          x + step * 0.29, (height + h) / 2)
+            canvas.itemconfigure(bar, fill=color, state="normal" if step >= 2 else "hidden")
+        self.root.after(50 if active else 100, self._animate_equalizer)
 
     def toggle_theme(self):
         self.theme_name = "dark" if self.theme_name == "light" else "light"
