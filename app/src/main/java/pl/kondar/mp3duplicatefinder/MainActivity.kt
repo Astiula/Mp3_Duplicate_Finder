@@ -177,7 +177,7 @@ private fun FinderApp(context: Context) {
                             onClick = {
                                 val tree = folderUri ?: return@TextButton
                                 scanning = true
-                                status = "Odświeżam nazwy i tagi bez ponownego liczenia SHA-256…"
+                                status = "Odświeżam nazwy, tagi i sumy kontrolne SHA-256…"
                                 scope.launch {
                                     try {
                                         val refreshed = withContext(Dispatchers.IO) {
@@ -186,7 +186,7 @@ private fun FinderApp(context: Context) {
                                         val validKeys = refreshed.map { it.uri.toString() }.toSet()
                                         selected = selected.intersect(validKeys)
                                         tracks = refreshed
-                                        status = "Odświeżono dane " + refreshed.size + " plików. Zachowano znane sumy SHA-256."
+                                        status = "Odświeżono dane i ponownie sprawdzono SHA-256 dla " + refreshed.size + " plików."
                                     } catch (e: Exception) {
                                         status = "Błąd odświeżania: " + (e.message ?: "nieznany błąd")
                                     } finally {
@@ -367,7 +367,7 @@ private fun refreshFolderMetadata(context: Context, treeUri: Uri, previous: List
                         genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty(),
                         trackNumber = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).orEmpty(),
                         bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L,
-                        sha256 = previousTrack?.sha256.orEmpty()
+                        sha256 = runCatching { sha256(context, file.uri) }.getOrDefault("")
                     )
                 }.getOrNull()
                 runCatching { retriever.release() }
