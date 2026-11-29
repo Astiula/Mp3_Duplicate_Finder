@@ -547,12 +547,12 @@ class App:
                   style="RibbonTitle.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(titlebar, text=f"v{APP_VERSION}", style="RibbonVersion.TLabel").grid(row=0, column=1, padx=(8, 16))
         self.theme_btn = ttk.Button(titlebar, text="🌙  " + tr("Tryb ciemny"),
-                                    command=self.toggle_theme, style="RibbonSmall.TButton")
+                                    command=self.toggle_theme, width=15, style="RibbonSmall.TButton")
         self.theme_btn.grid(row=0, column=2, padx=(0, 6))
         ttk.Button(titlebar, text=tr("O programie"), command=self.show_about,
-                   style="RibbonSmall.TButton").grid(row=0, column=3, padx=(0, 6))
+                   width=12, style="RibbonSmall.TButton").grid(row=0, column=3, padx=(0, 6))
         ttk.Button(titlebar, text="❔  Pomoc", command=self.show_help,
-                   style="RibbonSmall.TButton").grid(row=0, column=4)
+                   width=10, style="RibbonSmall.TButton").grid(row=0, column=4)
 
         tabs = ttk.Frame(self.root, style="RibbonTabs.TFrame", padding=(14, 0, 14, 0))
         tabs.grid(row=1, column=0, sticky="ew")
@@ -596,22 +596,23 @@ class App:
         scan_buttons.pack(fill="x")
         self.scan_btn = ttk.Button(scan_buttons, text=tr("▶  Skanuj"), command=self.start_scan,
                                    width=14, style="Scan.TButton" if self.design == "glassy_modern" else "Primary.TButton")
-        self.scan_btn.pack(side="left", fill="x", expand=True)
+        self.scan_btn.pack(side="left")
+        ttk.Frame(scan_buttons, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
         self.stop_btn = ttk.Button(scan_buttons, text="■  Stop", command=self.stop_scan,
                                    width=8, style="Stop.TButton" if self.design == "glassy_modern" else "Danger.TButton", state="disabled")
-        self.stop_btn.pack(side="left", padx=(7, 0))
+        self.stop_btn.pack(side="right")
 
         # Group 3 — export.
         export = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
         export.grid(row=0, column=2, sticky="nsew", padx=7)
         ttk.Label(export, text=tr("Raport"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
         ttk.Button(export, text="📂  " + tr("Wczytaj CSV"), command=self.import_csv,
-                   style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(5, 2))
+                   width=16, style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(5, 2))
         ttk.Button(export, text="📄  " + tr("Eksportuj CSV"), command=self.export_csv,
-                   style="Export.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(2, 0))
+                   width=16, style="Export.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(2, 0))
 
         ttk.Button(export, text="🏷  " + tr("Uzupełnij tagi MP3 z internetu"),
-                   command=self.start_tag_completion,
+                   command=self.start_tag_completion, width=16,
                    style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(4, 0))
 
         # Group 4 — preview and navigation.
@@ -622,23 +623,25 @@ class App:
         audio_row.pack(fill="x", expand=True, pady=(4, 0))
         self.play_btn = ttk.Button(audio_row, text="🎵  " + tr("Odsłuch 15 s"), command=self.play_selected,
                                    width=14, style="Play.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton")
-        self.play_btn.pack(side="left", fill="x", expand=True, padx=(0, 3))
+        self.play_btn.pack(side="left")
+        ttk.Frame(audio_row, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
         self.stop_play_btn = ttk.Button(audio_row, text="⏹  " + tr("Stop audio"), command=self.stop_playback,
                                         width=11, style="RibbonSmall.TButton", state="disabled")
-        self.stop_play_btn.pack(side="left", fill="x", expand=True, padx=3)
+        self.stop_play_btn.pack(side="left")
+        ttk.Frame(audio_row, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
         ttk.Button(audio_row, text="📂  " + tr("Otwórz folder"), command=self.open_location,
-                   style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(side="left", fill="x", expand=True, padx=(3, 0))
+                   width=13, style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(side="right")
 
         # Group 5 — file management.
         manage = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
         manage.grid(row=0, column=4, sticky="nsew", padx=(7, 0))
         ttk.Label(manage, text=tr("Zarządzanie"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
         ttk.Button(manage, text="☑  " + tr("Zaznacz sugerowane duplikaty"),
-                   command=self.select_suggested_duplicates,
+                   command=self.select_suggested_duplicates, width=20,
                    style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(
                        fill="x", expand=True, pady=(5, 2))
         ttk.Button(manage, text="✨  " + tr("Przenieś do Duplikaty"),
-                   command=self.move_selected, style="Manage.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(
+                   command=self.move_selected, width=20, style="Manage.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(
                        fill="x", expand=True, pady=(2, 0))
 
         # Short explanatory line under the ribbon.
