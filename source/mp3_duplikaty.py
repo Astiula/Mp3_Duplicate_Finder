@@ -100,7 +100,7 @@ def tr(value):
 
 APP_VERSION = "1.5.12"
 # Domyślny klucz aplikacji AcoustID przekazany przez użytkownika.
-ACOUSTID_API_KEY = "uHnyVP2ok3"
+ACOUSTID_API_KEY = ""
 UI_DESIGN = "glassy_modern"
 AUTHOR = "Konrad Astachow (Kondar)"
 COPYRIGHT = "© 2026 Konrad Astachow (Kondar). Wszelkie prawa zastrzeżone."
@@ -384,6 +384,13 @@ def rename_mp3_to_title(path, title):
         return path
     path.rename(candidate)
     return candidate
+
+
+def tag_summary(item):
+    tags = item.get("tags", {}) or {}
+    labels = (("TIT2", "Tytuł"), ("TPE1", "Wykonawca"), ("TALB", "Album"),
+              ("TRCK", "Utwór"), ("TDRC", "Rok"), ("TCON", "Gatunek"))
+    return " | ".join("{}: {}".format(label, tags[key]) for key, label in labels if tags.get(key))
 
 
 def read_mp3_quality(path):
@@ -670,14 +677,15 @@ class App:
         table_wrap.grid(row=2 if UI_DESIGN == "dashboard" else 1, column=0, sticky="nsew")
         table_wrap.grid_rowconfigure(0, weight=1)
         table_wrap.grid_columnconfigure(0, weight=1)
-        cols = ("kind", "similarity", "quality", "size", "path")
+        cols = ("kind", "similarity", "quality", "size", "path", "tags")
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", selectmode="extended")
         for c, title, width in [("kind", "RODZAJ DOPASOWANIA", 260), ("similarity", "ZGODNOŚĆ", 95),
                                 ("quality", "JAKOŚĆ MP3", 115), ("size", "ROZMIAR", 90),
-                                ("path", "LOKALIZACJA PLIKU", 500)]:
+                                ("path", "LOKALIZACJA PLIKU", 360),
+                                ("tags", "TAG MP3", 300)]:
             self.tree.heading(c, text=tr(title))
-            self.tree.column(c, width=width, minwidth=70 if c == "path" else width,
-                             stretch=(c == "path"), anchor="w")
+            self.tree.column(c, width=width, minwidth=70 if c in ("path", "tags") else width,
+                             stretch=(c in ("path", "tags")), anchor="w")
         yscroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.tree.yview)
         xscroll = ttk.Scrollbar(hint, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
@@ -1075,6 +1083,7 @@ class App:
                                 "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
                                 "tags": read_id3_tags(path), "quality": read_mp3_quality(path)}
                     items.append(item)
+                    self.events.put(("file_scanned", item.copy()))
                 except Exception as exc:
                     self.events.put(("status", f"Pominięto {path.name}: {exc}"))
                 self.events.put(("progress", "Skanowanie plików", i, len(files)))
@@ -1179,10 +1188,20 @@ class App:
                     raw_path = msg[1]
                     short_path = raw_path if len(raw_path) <= 15 else "…" + raw_path[-14:]
                     self.count_label.configure(text=f"{tr('Analiza w toku…')}  |  {short_path}")
+                elif msg[0] == "file_scanned":
+                    item = msg[1]
+                    path_text = str(item["path"])
+                    self.tree.insert("", "end", values=(
+                        "ANALIZA W TOKU…", "—", quality_label(item),
+                        f'{item.get("size", 0) / 1024 / 1024:.1f} MB',
+                        path_text, tag_summary(item)))
+                    self.tree.yview_moveto(1.0)
+                    self.scan_counts.set(
+                        f"Znalezione pliki: {len(self.tree.get_children())}  |  Przeskanowane: {len(self.tree.get_children())}/{max(1, int(self.progress.cget('maximum')))}")
                 elif msg[0] == "progress":
                     _, stage, current, total = msg
                     self.progress.configure(mode="determinate", maximum=max(total, 1), value=current)
-                    self.scan_counts.set(f"Znalezione pliki: 0  |  Przeskanowane: {current}/{total}")
+                    self.scan_counts.set(f"Znalezione pliki: {len(self.tree.get_children())}  |  Przeskanowane: {current}/{total}")
                     self.status.set(f"{stage}…")
                 elif msg[0] == "compare_init":
                     _, total_pairs, scanned = msg
@@ -1265,7 +1284,7 @@ class App:
                         else:
                             kind, score, lower_quality = "BRAK DUPLIKATÓW", "—", False
                         self.tree.insert("", "end", values=(kind, score, quality_label(item),
-                            f'{item["size"] / 1024 / 1024:.1f} MB', path_text),
+                            f'{item["size"] / 1024 / 1024:.1f} MB', path_text, tag_summary(item)),
                             tags=("lower_quality",) if lower_quality else ())
                     auto_select = [iid for iid in self.tree.get_children()
                                    if "lower_quality" in self.tree.item(iid, "tags")]
@@ -1280,7 +1299,7 @@ class App:
                     found_files = len(inventory)
                     self.scan_counts.set(f"Znalezione pliki: {found_files}  |  Przeskanowane: {ok}/{total}")
                     self.status.set(tr("Skanowanie zatrzymane. Wyświetlono dotychczasowe wyniki.") if cancelled else tr("Zakończono. Sprawdź wyniki przed przenoszeniem."))
-                    if not seen and not cancelled:
+                    if not result_by_path and not cancelled:
                         self.status.set(tr("Zakończono. Nie znaleziono dopasowań."))
                     if not cancelled and total > 0:
                         if messagebox.askyesno(APP_TITLE,
@@ -1531,7 +1550,7 @@ class App:
             else:
                 kind, score, lower_quality = "BRAK DUPLIKATÓW", "—", False
             self.tree.insert("", "end", values=(kind, score, quality_label(item),
-                f'{item.get("size", 0) / 1024 / 1024:.1f} MB', str(path)),
+                f'{item.get("size", 0) / 1024 / 1024:.1f} MB', str(path), tag_summary(item)),
                 tags=("lower_quality",) if lower_quality else ())
         imported_duplicates = [iid for iid in self.tree.get_children("")
                                if "lower_quality" in self.tree.item(iid, "tags")]
