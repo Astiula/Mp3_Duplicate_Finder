@@ -126,7 +126,7 @@ private fun FinderApp(context: Context) {
                                 Icon(Icons.Rounded.FolderOpen, null); Spacer(Modifier.width(5.dp)); Text("Folder")
                             }
                             PressFeedbackButton(outlined = true, enabled = folderUri != null && !scanning, onClick = {
-                                val uri = folderUri ?: return@OutlinedButton
+                                val uri = folderUri ?: return@PressFeedbackButton
                                 scanning = true; progress = 0f; status = "Przygotowywanie skanowania…"
                                 tracks = emptyList()
                                 selected = emptySet()
@@ -171,7 +171,35 @@ private fun FinderApp(context: Context) {
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Szukaj utworu lub ścieżki…") }, leadingIcon = { Icon(Icons.Rounded.Search, null) }, singleLine = true)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Wyniki analizy", color = fg, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    TextButton(onClick = { selected = tracks.filter { it.duplicate && !it.original }.map { it.uri.toString() }.toSet() }) { Text("Zaznacz duplikaty") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = folderUri != null && tracks.isNotEmpty() && !scanning,
+                            onClick = {
+                                val tree = folderUri ?: return@TextButton
+                                scanning = true
+                                status = "Odświeżam nazwy i tagi bez ponownego liczenia SHA-256…"
+                                scope.launch {
+                                    try {
+                                        val refreshed = withContext(Dispatchers.IO) {
+                                            refreshFolderMetadata(context, tree, tracks)
+                                        }
+                                        val validKeys = refreshed.map { it.uri.toString() }.toSet()
+                                        selected = selected.intersect(validKeys)
+                                        tracks = refreshed
+                                        status = "Odświeżono dane " + refreshed.size + " plików. Zachowano znane sumy SHA-256."
+                                    } catch (e: Exception) {
+                                        status = "Błąd odświeżania: " + (e.message ?: "nieznany błąd")
+                                    } finally {
+                                        scanning = false
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null)
+                            Text("Odśwież")
+                        }
+                        TextButton(onClick = { selected = tracks.filter { it.duplicate && !it.original }.map { it.uri.toString() }.toSet() }) { Text("Zaznacz duplikaty") }
+                    }
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(tracks.filter { query.isBlank() || it.name.contains(query, true) || it.path.contains(query, true) || it.artist.contains(query, true) }, key = { it.uri.toString() }) { track ->
@@ -199,8 +227,13 @@ private fun FinderApp(context: Context) {
                                     } else track
                                 }
                             }
-                            tracks = renamed
-                            status = "Sprawdzono nazwy na podstawie tagów: " + renamed.size + " plików."
+                            val refreshed = withContext(Dispatchers.IO) {
+                                refreshFolderMetadata(context, tree, renamed)
+                            }
+                            tracks = refreshed
+                            val validKeys = refreshed.map { it.uri.toString() }.toSet()
+                            selected = selected.intersect(validKeys)
+                            status = "Sprawdzono nazwy i odświeżono tagi: " + refreshed.size + " plików."
                         }
                     }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.widthIn(min = 116.dp)) {
                         Icon(Icons.Rounded.DriveFileRenameOutline, null); Spacer(Modifier.width(5.dp)); Text("Nazwy z tagów")
@@ -304,6 +337,56 @@ private fun TrackRow(track: Track, checked: Boolean, panel: Color, fg: Color, mu
             Text(if (!track.duplicate) "BRAK DUPLIKATÓW" else if (track.original) "ORYGINAŁ — grupa duplikatów" else "DUPLIKAT — identyczny plik", color = if (track.duplicate) Color(0xFFFFC56C) else Color(0xFF68CFA7), fontSize = 10.sp)
         }
         Text(DecimalFormat("0.0").format(track.size / 1048576.0) + " MB", color = muted, fontSize = 11.sp)
+    }
+}
+
+
+private fun refreshFolderMetadata(context: Context, treeUri: Uri, previous: List<Track>): List<Track> {
+    val oldByUri = previous.associateBy { it.uri.toString() }
+    val oldByPath = previous.associateBy { it.path.lowercase() }
+    val root = DocumentFile.fromTreeUri(context, treeUri) ?: return emptyList()
+    val refreshed = mutableListOf<Track>()
+
+    fun walk(directory: DocumentFile, parentPath: String) {
+        directory.listFiles().forEach { file ->
+            val name = file.name.orEmpty()
+            val relativePath = if (parentPath.isBlank()) name else "$parentPath/$name"
+            if (file.isDirectory) {
+                walk(file, relativePath)
+            } else if (name.endsWith(".mp3", ignoreCase = true) && file.canRead()) {
+                val previousTrack = oldByUri[file.uri.toString()] ?: oldByPath[relativePath.lowercase()]
+                val retriever = MediaMetadataRetriever()
+                val metadata = runCatching {
+                    retriever.setDataSource(context, file.uri)
+                    Track(
+                        uri = file.uri, name = name, path = relativePath, size = file.length(),
+                        artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty(),
+                        title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty(),
+                        album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty(),
+                        year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR).orEmpty(),
+                        genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty(),
+                        trackNumber = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).orEmpty(),
+                        bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L,
+                        sha256 = previousTrack?.sha256.orEmpty()
+                    )
+                }.getOrNull()
+                runCatching { retriever.release() }
+                if (metadata != null) refreshed += metadata
+            }
+        }
+    }
+
+    walk(root, "")
+    val groups = refreshed.filter { it.sha256.isNotBlank() }.groupBy { it.sha256 }.filterValues { it.size > 1 }
+    val marks = mutableMapOf<String, Pair<Boolean, Boolean>>()
+    groups.values.forEach { group ->
+        val original = group.maxWithOrNull(compareBy<Track> { it.bitrate }.thenBy { it.size }.thenBy { it.path }) ?: return@forEach
+        group.forEach { marks[it.uri.toString()] = (it.uri == original.uri) to true }
+    }
+    return refreshed.map { track ->
+        val mark = marks[track.uri.toString()]
+        if (mark == null) track.copy(duplicate = false, original = false)
+        else track.copy(original = mark.first, duplicate = true)
     }
 }
 
