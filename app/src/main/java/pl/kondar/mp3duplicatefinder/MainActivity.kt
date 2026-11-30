@@ -115,6 +115,7 @@ private fun FinderApp(context: Context) {
     var resultsScreen by remember { mutableStateOf(false) }
     BackHandler(enabled = resultsScreen) { resultsScreen = false }
     val scope = rememberCoroutineScope()
+    var tagJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -228,6 +229,46 @@ private fun FinderApp(context: Context) {
                     StatCard("ZAZNACZONE", selected.size.toString(), panel, fg, muted, Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(10.dp))
+                PressFeedbackButton(outlined = true, enabled = tagJob != null || (!scanning && tracks.isNotEmpty()), modifier = Modifier.fillMaxWidth(), onClick = {
+                    if (tagJob != null) {
+                        tagJob?.cancel()
+                        return@PressFeedbackButton
+                    }
+                    val key = prefs.getString("acoustid_key", "").orEmpty().trim()
+                    if (key.isBlank()) { showSettings = true; return@PressFeedbackButton }
+                    val candidates = tracks.filter { it.title.isBlank() || it.artist.isBlank() || it.album.isBlank() }
+                    scanning = true
+                    tagJob = scope.launch {
+                        var updated = 0
+                        var errors = 0
+                        try {
+                            for ((index, track) in candidates.withIndex()) {
+                                status = "AcoustID: ${index + 1}/${candidates.size}: ${track.name}"
+                                progress = index.toFloat() / candidates.size.coerceAtLeast(1)
+                                try {
+                                    val match = withContext(Dispatchers.IO) {
+                                        val fp = Chromaprint.calculate(context, track.uri)
+                                        val result = Chromaprint.lookup(key, fp)
+                                        OnlineTags.bestMatch(result)
+                                    }
+                                    if (match != null) {
+                                        val saved = withContext(Dispatchers.IO) { OnlineTags.saveMissing(context, track.uri, match) }
+                                        if (saved) updated++
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { errors++ }
+                                delay(400)
+                            }
+                            folderUri?.let { tree -> tracks = withContext(Dispatchers.IO) { refreshFolderMetadata(context, tree, tracks) } }
+                            status = "Uzupełniono: $updated. Błędy: $errors."
+                        } catch (e: kotlinx.coroutines.CancellationException) { status = "Zatrzymano uzupełnianie tagów." }
+                        finally { scanning = false; tagJob = null }
+                    }
+                }) {
+                    Icon(Icons.Rounded.Language, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (tagJob != null) "Zatrzymaj uzupełnianie" else "Uzupełnij tagi z internetu")
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PressFeedbackButton(outlined = true, onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
