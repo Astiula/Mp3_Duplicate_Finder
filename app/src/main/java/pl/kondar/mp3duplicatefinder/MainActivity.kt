@@ -110,7 +110,7 @@ private fun FinderApp(context: Context) {
     var showSettings by remember { mutableStateOf(false) }
     var settingsMenu by remember { mutableStateOf(false) }
     var infoDialog by remember { mutableStateOf<String?>(null) }
-    var apiKey by remember { mutableStateOf(prefs.getString("acoustid_key", "") ?: "") }
+    var apiKey by remember { mutableStateOf(prefs.getString("acoustid_key", "").orEmpty().ifBlank { "2EJgbwnrJe" }) }
     var query by remember { mutableStateOf("") }
     var resultsScreen by remember { mutableStateOf(false) }
     BackHandler(enabled = resultsScreen) { resultsScreen = false }
@@ -234,7 +234,7 @@ private fun FinderApp(context: Context) {
                         tagJob?.cancel()
                         return@PressFeedbackButton
                     }
-                    val key = prefs.getString("acoustid_key", "").orEmpty().trim()
+                    val key = prefs.getString("acoustid_key", "").orEmpty().trim().ifBlank { "2EJgbwnrJe" }
                     if (key.isBlank()) { showSettings = true; return@PressFeedbackButton }
                     val candidates = tracks.filter { it.title.isBlank() || it.artist.isBlank() || it.album.isBlank() }
                     scanning = true
