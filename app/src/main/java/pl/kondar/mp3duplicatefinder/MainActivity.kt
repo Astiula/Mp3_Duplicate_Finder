@@ -260,7 +260,7 @@ private fun FinderApp(context: Context) {
                     }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.weight(1f)) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(18.dp))
-                            Text("Nazwy z tagów", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Zmień nazwę z tagu", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -512,7 +512,7 @@ private suspend fun scanFolder(
         val message = "Analizuję " + (index + 1) + "/" + files.size + ": " + file.name
         val hash = runCatching { sha256(context, file.uri) }.getOrDefault("")
         val retriever = MediaMetadataRetriever()
-        var track = runCatching {
+        val track = runCatching {
             retriever.setDataSource(context, file.uri)
             Track(
                 file.uri, file.name.orEmpty(), pair.second, file.length(),
@@ -527,17 +527,6 @@ private suspend fun scanFolder(
             )
         }.getOrNull()
         runCatching { retriever.release() }
-        // Rename from the embedded ID3 title during the scan. Use a collision-safe
-        // suffix and retain the original file if the storage provider rejects rename.
-        if (track != null && track.title.isNotBlank()) {
-            val renamed = renameDocumentToTitle(file, track.title)
-            if (renamed != null) {
-                val newName = renamed.name ?: file.name.orEmpty()
-                val parentPath = pair.second.substringBeforeLast('/', "")
-                val newRelativePath = if (parentPath.isBlank()) newName else "$parentPath/$newName"
-                track = track.copy(uri = renamed.uri, name = newName, path = newRelativePath)
-            }
-        }
         if (track != null) raw += track
         // Publish progress and the newly scanned file on the UI thread, not after the whole folder finishes.
         withContext(kotlinx.coroutines.Dispatchers.Main) {
