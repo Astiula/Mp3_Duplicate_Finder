@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(mp3finder_core LANGUAGES CXX)
+add_library(mp3finder_core SHARED similarity.cpp)
+target_compile_features(mp3finder_core PRIVATE cxx_std_20)
+enable_testing()
+add_executable(core_test test.cpp)
+target_link_libraries(core_test PRIVATE mp3finder_core)
+add_test(NAME similarity COMMAND core_test)
