@@ -1,8 +1,8 @@
-name: Build Glassy Modern EXE
+name: Build Glassy Desktop prototype EXE
 
 on:
   push:
-    branches: [main]
+    branches: [windows-glassy-desktop]
     paths:
       - "source/**"
       - ".github/workflows/build-glassy-modern.yml"
