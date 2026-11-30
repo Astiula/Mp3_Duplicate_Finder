@@ -104,7 +104,7 @@ private fun FinderApp(context: Context) {
     var selected by remember { mutableStateOf(setOf<String>()) }
     var scanning by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
-    var status by remember { mutableStateOf("Wybierz folder z muzyką, aby rozpocząć") }
+    var status by remember { mutableStateOf(if (folderUri != null) "Gotowy do skanowania" else "Wybierz folder z muzyką, aby rozpocząć") }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var showSettings by remember { mutableStateOf(false) }
     var settingsMenu by remember { mutableStateOf(false) }
@@ -145,13 +145,13 @@ private fun FinderApp(context: Context) {
         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(bg, if (dark) Color(0xFF1C3150) else Color(0xFFE1ECF8))))) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Box(Modifier.size(44.dp).background(Brush.linearGradient(listOf(Color(0xFF67D5F5), Color(0xFF6D82E8))), CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp).background(Brush.linearGradient(listOf(Color(0xFF67D5F5), Color(0xFF6D82E8))), CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.GraphicEq, null, tint = Color.White, modifier = Modifier.size(26.dp))
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("MP3 Duplicate Finder", color = fg, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text("GLASSY MODERN  •  ANDROID", color = muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
+                        Text("MP3 Duplicate Finder", color = fg, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("GLASSY MODERN  •  ANDROID", color = muted, fontSize = 9.sp, letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { dark = !dark; prefs.edit().putBoolean("dark", dark).apply() }) {
                         Icon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, "Motyw", tint = fg)
@@ -168,13 +168,13 @@ private fun FinderApp(context: Context) {
                 HeaderEqualizer(scanning, dark, status.startsWith("Zakończono.") || status.startsWith("Odświeżono dane"))
                 Spacer(Modifier.height(8.dp))
                 GlassPanel(panel, Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
+                    Column(Modifier.padding(12.dp)) {
                         Text("Biblioteka muzyczna", color = fg, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                         Spacer(Modifier.height(6.dp))
                         Text(folderUri?.lastPathSegment ?: "Nie wybrano folderu", color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                         Spacer(Modifier.height(12.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            PressFeedbackButton(onClick = { folderPicker.launch(folderUri) }, modifier = Modifier.widthIn(min = 116.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PressFeedbackButton(onClick = { folderPicker.launch(folderUri) }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.FolderOpen, null); Spacer(Modifier.width(5.dp)); Text("Folder")
                             }
                             PressFeedbackButton(outlined = true, enabled = folderUri != null && !scanning, onClick = {
@@ -203,8 +203,8 @@ private fun FinderApp(context: Context) {
                                     }
                                 }
                                 }
-                            }, modifier = Modifier.widthIn(min = 116.dp)) {
-                                Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(5.dp)); Text(if (scanning) "Skanuję…" else "Skanuj")
+                            }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(5.dp)); Text(if (scanning) "Skanuję…" else "Skanuj", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -225,9 +225,9 @@ private fun FinderApp(context: Context) {
                 }
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Szukaj utworu lub ścieżki…") }, leadingIcon = { Icon(Icons.Rounded.Search, null) }, singleLine = true)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Wyniki analizy", color = fg, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Wyniki analizy", color = fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
                         TextButton(
                             enabled = folderUri != null && tracks.isNotEmpty() && !scanning,
                             onClick = {
@@ -251,10 +251,9 @@ private fun FinderApp(context: Context) {
                                 }
                             }
                         ) {
-                            Icon(Icons.Rounded.Refresh, null)
-                            Text("Odśwież")
+                            Icon(Icons.Rounded.Refresh, "Odśwież", modifier = Modifier.size(18.dp))
                         }
-                        TextButton(onClick = { selected = tracks.filter { it.duplicate && !it.original }.map { it.uri.toString() }.toSet() }) { Text("Zaznacz duplikaty") }
+                        TextButton(onClick = { selected = tracks.filter { it.duplicate && !it.original }.map { it.uri.toString() }.toSet() }) { Text("Zaznacz kopie", fontSize = 11.sp, maxLines = 1) }
                     }
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -265,9 +264,12 @@ private fun FinderApp(context: Context) {
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    PressFeedbackButton(outlined = true, onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.widthIn(min = 116.dp)) {
-                        Icon(Icons.Rounded.FileDownload, null); Spacer(Modifier.width(5.dp)); Text("Eksport CSV")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PressFeedbackButton(outlined = true, onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(18.dp))
+                            Text("Eksport CSV", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     PressFeedbackButton(outlined = true, onClick = {
                         val tree = folderUri ?: return@PressFeedbackButton
@@ -291,11 +293,17 @@ private fun FinderApp(context: Context) {
                             selected = selected.intersect(validKeys)
                             status = "Sprawdzono nazwy i odświeżono tagi: " + refreshed.size + " plików."
                         }
-                    }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.widthIn(min = 116.dp)) {
-                        Icon(Icons.Rounded.DriveFileRenameOutline, null); Spacer(Modifier.width(5.dp)); Text("Nazwy z tagów")
+                    }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(18.dp))
+                            Text("Nazwy z tagów", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    PressFeedbackButton(outlined = true, onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.widthIn(min = 96.dp)) {
-                        Icon(Icons.Rounded.Deselect, null); Spacer(Modifier.width(5.dp)); Text("Odznacz")
+                    PressFeedbackButton(outlined = true, onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.Deselect, null, modifier = Modifier.size(18.dp))
+                            Text("Odznacz", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 Text("Android 1.0.0 • analiza SHA-256 (identyczne pliki)", color = muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
@@ -354,6 +362,7 @@ private fun PressFeedbackButton(
                 disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
             ),
             border = BorderStroke(1.dp, borderColor),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
             content = content
         )
     } else {
