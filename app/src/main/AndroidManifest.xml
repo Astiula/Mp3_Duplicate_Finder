@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <application android:appCategory="audio" android:allowBackup="false" android:label="MP3 Duplicate Finder" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
+    <application android:icon="@drawable/ic_launcher_music" android:roundIcon="@drawable/ic_launcher_music" android:appCategory="audio" android:allowBackup="false" android:label="MP3 Duplicate Finder" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
         <service android:name=".AutoMediaLibraryService" android:exported="true" android:foregroundServiceType="mediaPlayback">
             <intent-filter><action android:name="androidx.media3.session.MediaLibraryService" /><action android:name="android.media.browse.MediaBrowserService" /></intent-filter>
         </service>
