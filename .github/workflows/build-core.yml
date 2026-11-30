@@ -1,0 +1,16 @@
+name: Build native core
+on:
+  push:
+    branches: [core-cpp]
+  workflow_dispatch:
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: cmake -S core -B build-core -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-core --config Release
+      - run: ctest --test-dir build-core -C Release --output-on-failure
