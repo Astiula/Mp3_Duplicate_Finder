@@ -485,6 +485,8 @@ class App:
         self.playback_process = None
         self.playback_lock = threading.Lock()
         self.tag_job_running = False
+        self.tag_cancel = threading.Event()
+        self.tag_mode = None
         try:
             self.acoustid_api_key = (json.loads(settings_path().read_text(encoding="utf-8")).get("acoustid_api_key", "") or ACOUSTID_API_KEY)
         except Exception:
@@ -625,9 +627,10 @@ class App:
         ttk.Button(export, text="📄  " + tr("Eksportuj CSV"), command=self.export_csv,
                    width=16, style="Export.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(2, 0))
 
-        ttk.Button(export, text="🏷  " + tr("Uzupełnij tagi MP3 z internetu"),
-                   command=self.start_tag_completion, width=16,
-                   style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(4, 0))
+        self.tag_btn = ttk.Button(export, text="🌐 Uzupełnij tagi z internetu", command=self.start_tag_completion, width=29, style="Folder.TButton")
+        self.tag_btn.pack(fill="x", expand=True, pady=(4, 0))
+        self.rename_btn = ttk.Button(export, text="✎ Zmień nazwę z tagu", command=lambda: self.start_tag_completion(rename=True), width=29, style="Folder.TButton")
+        self.rename_btn.pack(fill="x", expand=True, pady=(2, 0))
 
         # Group 4 — preview and navigation.
         audio = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
@@ -977,127 +980,115 @@ class App:
             self.folder.set(path)
             self.save_settings()
 
-    def start_tag_completion(self):
-        if self.tag_job_running or self.is_scanning:
-            messagebox.showinfo(APP_TITLE, "Poczekaj na zakończenie bieżącej operacji.")
+    def start_tag_completion(self, rename=False):
+        mode = "rename" if rename else "tags"
+        if self.tag_job_running:
+            if self.tag_mode == mode:
+                self.tag_cancel.set()
+                self.status.set("Zatrzymywanie operacji…")
             return
-        if not self.scanned_items:
+        if self.is_scanning:
+            return
+        candidates = [item for item in self.scanned_items if Path(item["path"]).is_file() and (rename or item.get("fp"))]
+        if not candidates:
             messagebox.showinfo(APP_TITLE, "Najpierw przeskanuj katalog MP3.")
             return
         api_key = self.acoustid_api_key.strip()
-        # Process the complete scanned library. The results table may have
-        # suggested duplicates preselected, which must not restrict tag repair.
-        candidates = [item for item in self.scanned_items
-            if item.get("fp") and Path(item["path"]).is_file()]
-        needs_online_lookup = any(
-            any(not read_id3_tags(item["path"]).get(k)
-                for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON"))
-            for item in candidates)
-        if needs_online_lookup and not api_key:
-            messagebox.showinfo(APP_TITLE,
-                "Do uzupełnienia brakujących tagów wymagany jest bezpłatny klucz AcoustID. "
-                "Utwórz go na https://acoustid.org/new-application.")
-            api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
-            if not api_key or not api_key.strip():
+        fpcalc = None
+        if not rename:
+            if not api_key:
+                api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
+                if not api_key or not api_key.strip():
+                    return
+                self.acoustid_api_key = api_key.strip()
+                self.save_settings()
+            fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
+            if not fpcalc:
+                messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc.exe.")
                 return
-            self.acoustid_api_key = api_key.strip()
-            self.save_settings()
-        api_key = api_key or ""
-        if not candidates:
-            messagebox.showinfo(APP_TITLE, "Nie znaleziono plików do sprawdzenia.")
+        if not messagebox.askyesno(APP_TITLE, f"Sprawdzić {len(candidates)} plików?"):
             return
-        if not messagebox.askyesno(APP_TITLE,
-            f"Do sprawdzenia: {len(candidates)} plików. Program zmieni nazwy na podstawie istniejących tagów tytułu, "
-            "a z internetu uzupełni wyłącznie brakujące tagi. Istniejące dane nie będą nadpisywane. Kontynuować?"):
-            return
-        fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
-        if not fpcalc:
-            messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc.exe — wymagany jest Chromaprint.")
-            return
+        self.tag_cancel.clear()
+        self.tag_mode = mode
         self.tag_job_running = True
         self.scan_btn.configure(state="disabled")
+        self.tag_btn.configure(text="■ Zatrzymaj uzupełnianie" if not rename else "🌐 Uzupełnij tagi z internetu", state="disabled" if rename else "normal")
+        self.rename_btn.configure(text="■ Zatrzymaj zmianę nazw" if rename else "✎ Zmień nazwę z tagu", state="normal" if rename else "disabled")
         self.progress.configure(maximum=len(candidates), value=0)
-        self.status.set(tr("Pobieranie danych muzycznych…"))
-        threading.Thread(target=self._tag_completion_worker,
-                         args=(candidates, api_key.strip(), fpcalc), daemon=True).start()
+        threading.Thread(target=self._tag_completion_worker, args=(candidates, api_key, fpcalc, rename), daemon=True).start()
 
-    def _tag_completion_worker(self, candidates, api_key, fpcalc):
+    def _tag_completion_worker(self, candidates, api_key, fpcalc, rename):
         updated = unmatched = completed = 0
         error_details = []
         total = len(candidates)
         for item in candidates:
+            if self.tag_cancel.is_set():
+                break
             path = Path(item["path"])
-            stage = "odczyt tagów MP3"
-            renamed = False
+            stage = "odczyt tagów"
             try:
-                # Read from disk; scan-cache tags may be stale after an earlier completion.
                 tags = read_id3_tags(path)
-                item["tags"] = tags
-                title = tags.get("TIT2", "")
-                if title:
-                    stage = "zmiana nazwy na podstawie tagu tytułu"
-                    new_path = rename_mp3_to_title(path, title)
-                    if new_path != path:
-                        old_path = str(path)
-                        path = new_path
-                        item["path"] = str(new_path)
-                        renamed = True
-                        self.events.put(("file_renamed", old_path, str(new_path)))
-
-                missing_tags = any(not tags.get(k) for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON"))
-                if missing_tags:
-                    stage = "generowanie fingerprintu"
-                    duration, _raw_fingerprint = item["fp"]
-                    fingerprint = encoded_chromaprint(path, fpcalc)
-                    stage = "zapytanie do AcoustID"
-                    score, match = acoustid_lookup(api_key, duration, fingerprint)
-                    if not match or score < 0.80 or not match.get("id"):
-                        unmatched += 1
-                    else:
-                        stage = "pobieranie danych z MusicBrainz"
+                changed = False
+                if rename:
+                    stage = "zmiana nazwy"
+                    if tags.get("TIT2") and not self.tag_cancel.is_set():
+                        new_path = rename_mp3_to_title(path, tags["TIT2"])
+                        if new_path != path:
+                            item["path"] = str(new_path)
+                            self.events.put(("file_renamed", str(path), str(new_path)))
+                            path = new_path
+                            changed = True
+                elif any(not tags.get(k) for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON")):
+                    stage = "Chromaprint"
+                    stdout, stderr = run_cancellable([fpcalc, "-length", "0", str(path)], self.tag_cancel, text=True)
+                    fingerprint = next((line.split("=", 1)[1].strip() for line in stdout.splitlines() if line.startswith("FINGERPRINT=")), "")
+                    if not fingerprint:
+                        raise RuntimeError("Brak fingerprintu")
+                    if self.tag_cancel.is_set():
+                        break
+                    stage = "AcoustID"
+                    score, match = acoustid_lookup(api_key, item["fp"][0], fingerprint)
+                    if self.tag_cancel.is_set():
+                        break
+                    if match and score >= 0.80 and match.get("id"):
+                        stage = "MusicBrainz"
                         metadata = metadata_from_recording(musicbrainz_recording(match["id"]))
-                        if not metadata.get("title") or not metadata.get("artist"):
-                            unmatched += 1
-                        else:
-                            stage = "pobieranie okładki"
+                        if self.tag_cancel.is_set():
+                            break
+                        if metadata.get("title") and metadata.get("artist"):
+                            stage = "okładka"
                             cover, mime = fetch_cover_art(metadata.get("release_id"))
-                            stage = "zapis tagów ID3"
+                            if self.tag_cancel.is_set():
+                                break
+                            stage = "zapis ID3"
                             changed = fill_missing_id3_tags(path, metadata, cover, mime)
-                            tags = read_id3_tags(path)
-                            item["tags"] = tags
-                            # Existing ID3 title wins; never replace it with a different online title.
-                            stage = "zmiana nazwy na podstawie tagu tytułu"
-                            new_path = rename_mp3_to_title(path, tags.get("TIT2") or metadata.get("title", ""))
-                            if new_path != path:
-                                old_path = str(path)
-                                path = new_path
-                                item["path"] = str(new_path)
-                                renamed = True
-                                self.events.put(("file_renamed", old_path, str(new_path)))
-                            if changed or renamed:
-                                updated += 1
-                            else:
-                                unmatched += 1
-                elif renamed:
-                    updated += 1
-
                 item["tags"] = read_id3_tags(path)
                 self.events.put(("file_metadata_updated", str(path), tag_summary(item)))
+                if changed:
+                    updated += 1
+                else:
+                    unmatched += 1
+            except InterruptedError:
+                break
             except Exception as exc:
-                detail = f"{path.name} — etap: {stage} — {type(exc).__name__}: {exc}"
-                error_details.append(detail)
-                self.events.put(("status", f"Błąd tagów: {detail}"))
+                error_details.append(f"{path.name} — etap: {stage} — {type(exc).__name__}: {exc}")
             completed += 1
             self.events.put(("tags_progress", completed, total, updated))
-        self.events.put(("tags_done", updated, unmatched, len(error_details), total, error_details))
+        self.events.put(("tags_done", updated, unmatched, len(error_details), completed, error_details))
 
     def stop_scan(self):
         if self.is_scanning:
             self.cancel_event.set()
             self.stop_btn.configure(state="disabled")
+            self.scan_btn.configure(state="disabled", text="Zatrzymywanie…")
             self.status.set("Zatrzymywanie skanowania…")
 
     def start_scan(self):
+        if self.is_scanning:
+            self.stop_scan()
+            return
+        if self.tag_job_running:
+            return
         folder = self.folder.get().strip()
         if not folder or not Path(folder).is_dir():
             messagebox.showwarning(APP_TITLE, tr("Najpierw wybierz prawidłowy folder."))
@@ -1116,7 +1107,7 @@ class App:
         self.save_settings()
         self.cancel_event.clear()
         self.is_scanning = True
-        self.scan_btn.configure(state="disabled")
+        self.scan_btn.configure(state="normal", text="■ Zatrzymaj")
         self.stop_btn.configure(state="normal")
         self.progress.configure(mode="determinate", maximum=1, value=0)
         self.scan_counts.set("Znalezione pliki: 0  |  Przeskanowane: 0/0")
@@ -1303,7 +1294,7 @@ class App:
                     self.scan_counts.set(f"Znalezione pliki: 0  |  Przeskanowane: {scanned}/{scanned}")
                     self.status.set(f"Porównywanie odcisków: {current}/{total_pairs} par")
                 elif msg[0] == "playback_done":
-                    self.play_btn.configure(state="normal")
+                    self.play_btn.configure(state="normal", text="▶ " + tr("Odsłuch 15 s"))
                     self.stop_play_btn.configure(state="disabled")
                     self.status.set(msg[1])
                 elif msg[0] == "file_metadata_updated":
@@ -1325,16 +1316,19 @@ class App:
                 elif msg[0] == "tags_progress":
                     _, current, total, updated = msg
                     self.progress.configure(maximum=max(total, 1), value=current)
-                    self.status.set(f"Rozpoznawanie tagów: {current}/{total} · uzupełniono {updated}")
+                    self.status.set(f"{'Zmiana nazw' if self.tag_mode == 'rename' else 'Rozpoznawanie tagów'}: {current}/{total} · zmieniono {updated}")
                 elif msg[0] == "tags_done":
                     _, updated, unmatched, errors, total, error_details = msg
                     self.tag_job_running = False
+                    cancelled = self.tag_cancel.is_set()
+                    self.tag_btn.configure(state="normal", text="🌐 Uzupełnij tagi z internetu")
+                    self.rename_btn.configure(state="normal", text="✎ Zmień nazwę z tagu")
                     self.scan_btn.configure(state="normal")
                     self.progress.configure(value=0)
-                    self.status.set(f"Uzupełnianie tagów zakończone: {updated} plików.")
+                    self.status.set(f"{'Zatrzymano' if cancelled else 'Zakończono'}: {updated} zmienionych plików.")
                     summary = (
                         f"Sprawdzono: {total}\n"
-                        f"Uzupełniono: {updated}\n"
+                        f"Zmieniono: {updated}\n"
                         f"Brak pewnego dopasowania / bez zmian: {unmatched}\n"
                         f"Błędy: {errors}"
                     )
@@ -1358,6 +1352,7 @@ class App:
                     self.scan_btn.configure(state="normal")
                     self.stop_btn.configure(state="disabled")
                     self.is_scanning = False
+                    self.scan_btn.configure(text=tr("▶  Skanuj"))
                     if error:
                         self.count_label.configure(text=tr("Błąd analizy"))
                         self.scan_counts.set("Znalezione pliki: 0  |  Przeskanowane: 0/0")
@@ -1456,6 +1451,9 @@ class App:
         return list(dict.fromkeys(Path(self.tree.item(i, "values")[4]) for i in self.tree.selection()))
 
     def play_selected(self):
+        if not self.stop_play_btn.instate(("disabled",)):
+            self.stop_playback()
+            return
         if winsound is None:
             messagebox.showerror(APP_TITLE, tr("Odsłuch próbek jest dostępny w wersji Windows."))
             return
@@ -1474,7 +1472,7 @@ class App:
         self.stop_playback()
         self.playback_stop_event = threading.Event()
         stop_event = self.playback_stop_event
-        self.play_btn.configure(state="disabled")
+        self.play_btn.configure(state="normal", text="■ Zatrzymaj audio")
         self.stop_play_btn.configure(state="normal")
         self.status.set(f"Odtwarzanie próbki (maks. 15 s): {path.name}")
         threading.Thread(target=self._play_worker, args=(path, ffmpeg, stop_event),
@@ -1540,7 +1538,7 @@ class App:
                 pass
         if hasattr(self, "stop_play_btn"):
             self.stop_play_btn.configure(state="disabled")
-            self.play_btn.configure(state="normal")
+            self.play_btn.configure(state="normal", text="▶ " + tr("Odsłuch 15 s"))
 
     def open_location(self):
         paths = self.selected_paths()
