@@ -434,7 +434,35 @@ def comparison_notes(a, b):
     return ", ".join(notes)
 
 
+def _load_native_similarity():
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    dll = base / "mp3finder_core.dll"
+    if not dll.is_file():
+        return None
+    library = ctypes.CDLL(str(dll))
+    fn = library.finder_similarity
+    ptr = ctypes.POINTER(ctypes.c_uint32)
+    fn.argtypes = [ctypes.c_double, ptr, ctypes.c_int, ctypes.c_double, ptr, ctypes.c_int]
+    fn.restype = ctypes.c_double
+    return fn
+
+
+_native_similarity = _load_native_similarity()
+
+
 def fingerprint_similarity(a, b):
+    if _native_similarity is None:
+        return _python_fingerprint_similarity(a, b)
+    da, fa = a
+    db, fb = b
+    if not fa or not fb:
+        return 0.0
+    aa = (ctypes.c_uint32 * len(fa))(*fa)
+    bb = (ctypes.c_uint32 * len(fb))(*fb)
+    return _native_similarity(da, aa, len(fa), db, bb, len(fb))
+
+
+def _python_fingerprint_similarity(a, b):
     da, fa = a
     db, fb = b
     if not fa or not fb:
