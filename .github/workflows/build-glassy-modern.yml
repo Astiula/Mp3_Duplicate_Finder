@@ -1,10 +1,11 @@
-name: Build Glassy Desktop prototype EXE
+name: Build Glassy Desktop C++ EXE
 
 on:
   push:
     branches: [windows-glassy-desktop]
     paths:
       - "source/**"
+      - "core/**"
       - ".github/workflows/build-glassy-modern.yml"
   workflow_dispatch:
 
@@ -25,6 +26,19 @@ jobs:
 
       - name: Install dependencies
         run: python -m pip install --upgrade pip pyinstaller mutagen
+
+      - name: Build and test C++ core
+        shell: pwsh
+        run: |
+          cmake -S core -B native-build -A x64
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build native-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "Native build failed" }
+          ctest --test-dir native-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Native tests failed" }
+          Copy-Item native-build/Release/mp3finder_core.dll source/mp3finder_core.dll
+          python -c "import sys; sys.path.insert(0,'source'); import mp3_duplikaty as m; assert m._native_similarity is not None; assert m.fingerprint_similarity((100,[0]*32),(100,[0]*32)) == 1.0"
+          if ($LASTEXITCODE -ne 0) { throw "Python native integration failed" }
 
       - name: Verify Python source
         run: python -m py_compile source/mp3_duplikaty.py
@@ -79,9 +93,9 @@ jobs:
           )
           '@ | Set-Content -Encoding utf8 version_info.txt
           $versionPath = (Resolve-Path "version_info.txt").Path
-          pyinstaller --noconfirm --clean --onefile --windowed --noupx --name Mp3_Duplicate_Finder_1.5.12_Glassy_Modern --distpath dist --workpath build --specpath spec --version-file "$versionPath" --add-binary "$ffmpegPath;." --add-binary "$fpcalcPath;." source/mp3_duplikaty.py
+          pyinstaller --noconfirm --clean --onefile --windowed --noupx --name Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP --distpath dist --workpath build --specpath spec --version-file "$versionPath" --add-binary "$ffmpegPath;." --add-binary "$fpcalcPath;." --add-binary "source/mp3finder_core.dll;." source/mp3_duplikaty.py
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
-          $exe = "dist/Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe"
+          $exe = "dist/Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP.exe"
           if (!(Test-Path $exe) -or (Get-Item $exe).Length -lt 1000000) { throw "Missing or invalid EXE" }
  
       - name: Package documentation and licenses
@@ -95,7 +109,7 @@ jobs:
           podobnych nagrań po ponownym kodowaniu z użyciem Chromaprint.
 
           Użycie:
-          1. Uruchom Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe.
+          1. Uruchom Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP.exe.
           2. Wybierz folder z muzyką.
           3. Ustaw próg zgodności fingerprintu (domyślnie 0.82).
           4. Kliknij Skanuj MP3.
@@ -165,7 +179,7 @@ jobs:
           Third-party component licenses are included.
           An unsigned build may trigger SmartScreen.
           '@ | Set-Content -Encoding utf8 dist/SECURITY.txt
-          $required = @("APP_LICENSE.txt", "CHROMAPRINT_LICENSE.txt", "FFMPEG_LICENSE.txt", "README.txt", "SECURITY.txt", "THIRD_PARTY_NOTICES.txt", "Mp3_Duplicate_Finder_1.5.12_Glassy_Modern.exe")
+          $required = @("APP_LICENSE.txt", "CHROMAPRINT_LICENSE.txt", "FFMPEG_LICENSE.txt", "README.txt", "SECURITY.txt", "THIRD_PARTY_NOTICES.txt", "Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP.exe")
           foreach ($name in $required) {
             if (!(Test-Path "dist/$name") -or (Get-Item "dist/$name").Length -eq 0) { throw "Missing or empty package file: $name" }
           }
@@ -177,6 +191,6 @@ jobs:
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-Glassy-Modern
+          name: Mp3-Duplicate-Finder-1.5.12-Glassy-Desktop-CPP
           path: dist/
           if-no-files-found: error
