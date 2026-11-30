@@ -616,51 +616,26 @@ class App:
         ttk.Frame(scan_buttons, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
         self.stop_btn = ttk.Button(scan_buttons, text="■  Stop", command=self.stop_scan,
                                    width=8, style="Stop.TButton" if self.design == "glassy_modern" else "Danger.TButton", state="disabled")
-        self.stop_btn.pack(side="right")
+        # Stop is handled by the scan toggle.
 
-        # Group 3 — export.
-        export = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
-        export.grid(row=0, column=2, sticky="nsew", padx=7)
-        ttk.Label(export, text=tr("Raport"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
-        ttk.Button(export, text="📂  " + tr("Wczytaj CSV"), command=self.import_csv,
-                   width=16, style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(5, 2))
-        ttk.Button(export, text="📄  " + tr("Eksportuj CSV"), command=self.export_csv,
-                   width=16, style="Export.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(fill="x", expand=True, pady=(2, 0))
-
-        self.tag_btn = ttk.Button(export, text="🌐 Uzupełnij tagi z internetu", command=self.start_tag_completion, width=29, style="Folder.TButton")
-        self.tag_btn.pack(fill="x", expand=True, pady=(4, 0))
-        self.rename_btn = ttk.Button(export, text="✎ Zmień nazwę z tagu", command=lambda: self.start_tag_completion(rename=True), width=29, style="Folder.TButton")
-        self.rename_btn.pack(fill="x", expand=True, pady=(2, 0))
-
-        # Group 4 — preview and navigation.
-        audio = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
-        audio.grid(row=0, column=3, sticky="nsew", padx=7)
-        ttk.Label(audio, text=tr("Odsłuch i pliki"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
-        audio_row = ttk.Frame(audio, style="RibbonGroup.TFrame")
-        audio_row.pack(fill="x", expand=True, pady=(4, 0))
-        self.play_btn = ttk.Button(audio_row, text="🎵  " + tr("Odsłuch 15 s"), command=self.play_selected,
-                                   width=14, style="Play.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton")
-        self.play_btn.pack(side="left")
-        ttk.Frame(audio_row, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
-        self.stop_play_btn = ttk.Button(audio_row, text="⏹  " + tr("Stop audio"), command=self.stop_playback,
-                                        width=11, style="RibbonSmall.TButton", state="disabled")
-        self.stop_play_btn.pack(side="left")
-        ttk.Frame(audio_row, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
-        ttk.Button(audio_row, text="📂  " + tr("Otwórz folder"), command=self.open_location,
-                   width=13, style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(side="right")
-
-        # Group 5 — file management.
-        manage = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
-        manage.grid(row=0, column=4, sticky="nsew", padx=(7, 0))
-        ttk.Label(manage, text=tr("Zarządzanie"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
-        ttk.Button(manage, text="☑  " + tr("Zaznacz sugerowane duplikaty"),
-                   command=self.select_suggested_duplicates, width=20,
-                   style="Folder.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(
-                       fill="x", expand=True, pady=(5, 2))
-        ttk.Button(manage, text="✨  " + tr("Przenieś do Duplikaty"),
-                   command=self.move_selected, width=20, style="Manage.TButton" if self.design == "glassy_modern" else "RibbonSmall.TButton").pack(
-                       fill="x", expand=True, pady=(2, 0))
-
+        # Desktop toolbar: equal-width controls, two rows.
+        tools = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(6, 4))
+        tools.grid(row=0, column=2, columnspan=3, sticky="nsew", padx=7)
+        for col in range(4):
+            tools.columnconfigure(col, weight=1, uniform="desktop_tools")
+        def tile(label, command, row, col):
+            button = ttk.Button(tools, text=label, command=command, width=23, style="Desktop.TButton")
+            button.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
+            return button
+        self.tag_btn = tile("◎ Uzupełnij tagi z internetu", self.start_tag_completion, 0, 0)
+        self.rename_btn = tile("✎ Zmień nazwę z tagu", lambda: self.start_tag_completion(rename=True), 0, 1)
+        self.play_btn = tile("▶ Odsłuch 15 s", self.play_selected, 0, 2)
+        tile("▣ Otwórz folder", self.open_location, 0, 3)
+        tile("↑ Import CSV", self.import_csv, 1, 0)
+        tile("↓ Eksport CSV", self.export_csv, 1, 1)
+        tile("☑ Zaznacz kopie", self.select_suggested_duplicates, 1, 2)
+        tile("→ Przenieś do Duplikaty", self.move_selected, 1, 3)
+        self.stop_play_btn = ttk.Button(tools, state="disabled")
         # Short explanatory line under the ribbon.
         hint = ttk.Frame(self.root, style="App.TFrame", padding=(14, 2, 14, 7))
         hint.grid(row=3, column=0, sticky="nsew")
@@ -778,6 +753,8 @@ class App:
         self.style.configure("ResultsTitle.TLabel", background=p["bg"], foreground=p["text"],
                              font=("Segoe UI", 11, "bold"))
         button_pad = (5, 4) if self.design in ("classic", "explorer") else ((12, 9) if self.design == "glassy_modern" else (9, 7))
+        self.style.configure("Desktop.TButton", background=p["surface"], foreground=p["text"], padding=(8, 12), font=("Segoe UI", 10))
+        self.style.map("Desktop.TButton", background=[("pressed", "#65CFFF"), ("active", "#9BE5FF")], foreground=[("pressed", "#10243A"), ("active", "#10243A")])
         self.style.configure("RibbonSmall.TButton", background=p["surface"], foreground=p["text"],
                              padding=button_pad, borderwidth=1, bordercolor=p["border"],
                              font=(base_font, 9))
@@ -1012,7 +989,7 @@ class App:
         self.tag_mode = mode
         self.tag_job_running = True
         self.scan_btn.configure(state="disabled")
-        self.tag_btn.configure(text="■ Zatrzymaj uzupełnianie" if not rename else "🌐 Uzupełnij tagi z internetu", state="disabled" if rename else "normal")
+        self.tag_btn.configure(text="■ Zatrzymaj uzupełnianie" if not rename else "◎ Uzupełnij tagi z internetu", state="disabled" if rename else "normal")
         self.rename_btn.configure(text="■ Zatrzymaj zmianę nazw" if rename else "✎ Zmień nazwę z tagu", state="normal" if rename else "disabled")
         self.progress.configure(maximum=len(candidates), value=0)
         threading.Thread(target=self._tag_completion_worker, args=(candidates, api_key, fpcalc, rename), daemon=True).start()
@@ -1321,7 +1298,7 @@ class App:
                     _, updated, unmatched, errors, total, error_details = msg
                     self.tag_job_running = False
                     cancelled = self.tag_cancel.is_set()
-                    self.tag_btn.configure(state="normal", text="🌐 Uzupełnij tagi z internetu")
+                    self.tag_btn.configure(state="normal", text="◎ Uzupełnij tagi z internetu")
                     self.rename_btn.configure(state="normal", text="✎ Zmień nazwę z tagu")
                     self.scan_btn.configure(state="normal")
                     self.progress.configure(value=0)
