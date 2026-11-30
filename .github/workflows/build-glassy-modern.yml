@@ -74,6 +74,7 @@ jobs:
         run: |
           $ffmpegPath = (Resolve-Path "ffmpeg.exe").Path
           $fpcalcPath = (Resolve-Path "fpcalc.exe").Path
+          $corePath = (Resolve-Path "source/mp3finder_core.dll").Path
           @'
           VSVersionInfo(
             ffi=FixedFileInfo(filevers=(1, 5, 12, 0), prodvers=(1, 5, 12, 0),
@@ -93,7 +94,7 @@ jobs:
           )
           '@ | Set-Content -Encoding utf8 version_info.txt
           $versionPath = (Resolve-Path "version_info.txt").Path
-          pyinstaller --noconfirm --clean --onefile --windowed --noupx --name Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP --distpath dist --workpath build --specpath spec --version-file "$versionPath" --add-binary "$ffmpegPath;." --add-binary "$fpcalcPath;." --add-binary "source/mp3finder_core.dll;." source/mp3_duplikaty.py
+          pyinstaller --noconfirm --clean --onefile --windowed --noupx --name Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP --distpath dist --workpath build --specpath spec --version-file "$versionPath" --add-binary "$ffmpegPath;." --add-binary "$fpcalcPath;." --add-binary "$corePath;." source/mp3_duplikaty.py
           if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
           $exe = "dist/Mp3_Duplicate_Finder_1.5.12_Glassy_Desktop_CPP.exe"
           if (!(Test-Path $exe) -or (Get-Item $exe).Length -lt 1000000) { throw "Missing or invalid EXE" }
