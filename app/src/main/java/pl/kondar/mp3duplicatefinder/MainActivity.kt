@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -111,6 +112,8 @@ private fun FinderApp(context: Context) {
     var infoDialog by remember { mutableStateOf<String?>(null) }
     var apiKey by remember { mutableStateOf(prefs.getString("acoustid_key", "") ?: "") }
     var query by remember { mutableStateOf("") }
+    var resultsScreen by remember { mutableStateOf(false) }
+    BackHandler(enabled = resultsScreen) { resultsScreen = false }
     val scope = rememberCoroutineScope()
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -165,6 +168,7 @@ private fun FinderApp(context: Context) {
                         }
                     }
                 }
+                if (!resultsScreen) {
                 HeaderEqualizer(scanning, dark, status.startsWith("Zakończono.") || status.startsWith("Odświeżono dane"))
                 Spacer(Modifier.height(8.dp))
                 GlassPanel(panel, Modifier.fillMaxWidth()) {
@@ -224,6 +228,54 @@ private fun FinderApp(context: Context) {
                     StatCard("ZAZNACZONE", selected.size.toString(), panel, fg, muted, Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PressFeedbackButton(outlined = true, onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(18.dp))
+                            Text("Eksport CSV", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    PressFeedbackButton(outlined = true, onClick = {
+                        val tree = folderUri ?: return@PressFeedbackButton
+                        scope.launch {
+                            val renamed = withContext(Dispatchers.IO) {
+                                tracks.map { track ->
+                                    val doc = findDocumentByRelativePath(context, tree, track.path)
+                                    val updated = doc?.let { renameDocumentToTitle(it, track.title) }
+                                    if (updated != null) {
+                                        val parentPath = track.path.substringBeforeLast('/', "")
+                                        val newName = updated.name ?: track.name
+                                        track.copy(uri = updated.uri, name = newName, path = if (parentPath.isBlank()) newName else "$parentPath/$newName")
+                                    } else track
+                                }
+                            }
+                            val refreshed = withContext(Dispatchers.IO) {
+                                refreshFolderMetadata(context, tree, renamed)
+                            }
+                            tracks = refreshed
+                            val validKeys = refreshed.map { it.uri.toString() }.toSet()
+                            selected = selected.intersect(validKeys)
+                            status = "Sprawdzono nazwy i odświeżono tagi: " + refreshed.size + " plików."
+                        }
+                    }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.weight(1f)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(18.dp))
+                            Text("Nazwy z tagów", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                PressFeedbackButton(onClick = { resultsScreen = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.List, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Wyniki analizy • ${tracks.size} →")
+                }
+                Spacer(Modifier.weight(1f))
+                } else {
+                    TextButton(onClick = { resultsScreen = false }) {
+                        Icon(Icons.Rounded.ArrowBack, null)
+                        Text("Ekran główny")
+                    }
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Szukaj utworu lub ścieżki…") }, leadingIcon = { Icon(Icons.Rounded.Search, null) }, singleLine = true)
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -265,46 +317,13 @@ private fun FinderApp(context: Context) {
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PressFeedbackButton(outlined = true, onClick = { csvPicker.launch("mp3_duplicate_finder.csv") }, enabled = tracks.isNotEmpty(), modifier = Modifier.weight(1f)) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(18.dp))
-                            Text("Eksport CSV", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    PressFeedbackButton(outlined = true, onClick = {
-                        val tree = folderUri ?: return@PressFeedbackButton
-                        scope.launch {
-                            val renamed = withContext(Dispatchers.IO) {
-                                tracks.map { track ->
-                                    val doc = findDocumentByRelativePath(context, tree, track.path)
-                                    val updated = doc?.let { renameDocumentToTitle(it, track.title) }
-                                    if (updated != null) {
-                                        val parentPath = track.path.substringBeforeLast('/', "")
-                                        val newName = updated.name ?: track.name
-                                        track.copy(uri = updated.uri, name = newName, path = if (parentPath.isBlank()) newName else "$parentPath/$newName")
-                                    } else track
-                                }
-                            }
-                            val refreshed = withContext(Dispatchers.IO) {
-                                refreshFolderMetadata(context, tree, renamed)
-                            }
-                            tracks = refreshed
-                            val validKeys = refreshed.map { it.uri.toString() }.toSet()
-                            selected = selected.intersect(validKeys)
-                            status = "Sprawdzono nazwy i odświeżono tagi: " + refreshed.size + " plików."
-                        }
-                    }, enabled = tracks.isNotEmpty() && !scanning, modifier = Modifier.weight(1f)) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Rounded.DriveFileRenameOutline, null, modifier = Modifier.size(18.dp))
-                            Text("Nazwy z tagów", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
                     PressFeedbackButton(outlined = true, onClick = { selected = emptySet() }, enabled = selected.isNotEmpty(), modifier = Modifier.weight(1f)) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Rounded.Deselect, null, modifier = Modifier.size(18.dp))
                             Text("Odznacz", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                }
                 }
                 Text("Android 1.0.0 • analiza SHA-256 (identyczne pliki)", color = muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(4.dp))
