@@ -107,6 +107,8 @@ private fun FinderApp(context: Context) {
     var status by remember { mutableStateOf("Wybierz folder z muzyką, aby rozpocząć") }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var showSettings by remember { mutableStateOf(false) }
+    var settingsMenu by remember { mutableStateOf(false) }
+    var infoDialog by remember { mutableStateOf<String?>(null) }
     var apiKey by remember { mutableStateOf(prefs.getString("acoustid_key", "") ?: "") }
     var query by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -154,7 +156,14 @@ private fun FinderApp(context: Context) {
                     IconButton(onClick = { dark = !dark; prefs.edit().putBoolean("dark", dark).apply() }) {
                         Icon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, "Motyw", tint = fg)
                     }
-                    IconButton(onClick = { showSettings = true }) { Icon(Icons.Rounded.Settings, "Ustawienia", tint = fg) }
+                    Box {
+                        IconButton(onClick = { settingsMenu = true }) { Icon(Icons.Rounded.Settings, "Ustawienia", tint = fg) }
+                        DropdownMenu(expanded = settingsMenu, onDismissRequest = { settingsMenu = false }) {
+                            DropdownMenuItem(text = { Text("Ustawienia") }, onClick = { settingsMenu = false; showSettings = true })
+                            DropdownMenuItem(text = { Text("Informacje licencyjne") }, onClick = { settingsMenu = false; infoDialog = "Informacje licencyjne" })
+                            DropdownMenuItem(text = { Text("Pomoc") }, onClick = { settingsMenu = false; infoDialog = "Pomoc" })
+                        }
+                    }
                 }
                 HeaderEqualizer(scanning, dark, status.startsWith("Zakończono.") || status.startsWith("Odświeżono dane"))
                 Spacer(Modifier.height(8.dp))
@@ -198,12 +207,14 @@ private fun FinderApp(context: Context) {
                                 Icon(Icons.Rounded.Search, null); Spacer(Modifier.width(5.dp)); Text(if (scanning) "Skanuję…" else "Skanuj")
                             }
                         }
-                        if (scanning) {
-                            Spacer(Modifier.height(12.dp))
-                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                        }
                         Spacer(Modifier.height(8.dp))
-                        Text(status, color = muted, fontSize = 12.sp)
+                        Box(Modifier.fillMaxWidth().height(4.dp)) {
+                            if (scanning) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxSize())
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Box(Modifier.fillMaxWidth().height(36.dp)) {
+                            Text(status, color = muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -288,7 +299,17 @@ private fun FinderApp(context: Context) {
                     }
                 }
                 Text("Android 1.0.0 • analiza SHA-256 (identyczne pliki)", color = muted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.fillMaxWidth().height(50.dp)) // Reserved for a future ad banner.
             }
+        }
+        infoDialog?.let { heading ->
+            AlertDialog(onDismissRequest = { infoDialog = null }, title = { Text(heading) }, text = {
+                Text(if (heading == "Pomoc")
+                    "Wybierz folder muzyczny i kliknij Skanuj. Program wykrywa identyczne pliki MP3 na podstawie SHA-256. Foldery Duplikaty i Duplicate są pomijane. Możesz odświeżyć listę, wyeksportować CSV i zmienić nazwy na podstawie tagów. Android Auto korzysta z wybranego folderu muzycznego."
+                else
+                    "MP3 Duplicate Finder • Android 1.0.0\nCopyright © 2026 Konrad Astachow (Kondar). Wszelkie prawa zastrzeżone.\n\nKomponenty AndroidX, Jetpack Compose, Media3 i Kotlin Coroutines są udostępniane na odrębnych licencjach Apache 2.0.\nhttps://www.apache.org/licenses/LICENSE-2.0")
+            }, confirmButton = { TextButton(onClick = { infoDialog = null }) { Text("Zamknij") } })
         }
         if (showSettings) {
             AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Ustawienia") }, text = {
