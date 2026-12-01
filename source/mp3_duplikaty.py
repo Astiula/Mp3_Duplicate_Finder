@@ -482,6 +482,119 @@ def _python_fingerprint_similarity(a, b):
     return best
 
 
+
+class GlassButton(ttk.Button):
+    """Native ttk interaction with a custom, scalable glass bevel."""
+    def __init__(self, master, **kw):
+        original = kw.pop("style", "")
+        self._tile = original == "Desktop.TButton"
+        self._busy = False
+        self._flash = None
+        self._icon = ""
+        if self._tile:
+            label = kw.get("text", "")
+            self._icon = label.split(" ", 1)[0]
+            kw["text"] = self._format(label)
+            kw["width"] = 20
+        kw["style"] = "GlassTile.TButton" if self._tile else "Glass.TButton"
+        super().__init__(master, **kw)
+
+    def _format(self, label):
+        if not self._tile:
+            return label
+        parts = label.split(" ", 1)
+        if len(parts) == 2 and parts[0] in ("◎", "✎", "▶", "▣", "↑", "↓", "☑", "→", "■"):
+            return parts[0] + "\\n" + parts[1]
+        return label
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = dict(cnf, **kw)
+            cnf = None
+        if "text" in kw:
+            label = kw["text"]
+            busy = label.startswith("■") or label.startswith("Zatrzymywanie")
+            was_busy = self._busy
+            self._busy = busy
+            if self._flash is not None:
+                self.after_cancel(self._flash)
+                self._flash = None
+            prefix = "GlassTile" if self._tile else "Glass"
+            kw["style"] = prefix + ("Busy" if busy else "Done" if was_busy else "") + ".TButton"
+            kw["text"] = self._format(label)
+            if was_busy and not busy:
+                self._flash = self.after(900, self._reset_style)
+        return super().configure(cnf, **kw)
+
+    config = configure
+
+    def _reset_style(self):
+        self._flash = None
+        if not self._busy:
+            super().configure(style="GlassTile.TButton" if self._tile else "Glass.TButton")
+
+
+def install_glass_styles(app, palette):
+    style = app.style
+    dark = app.theme_name == "dark"
+    # Nine-slice images preserve rounded corners as buttons resize.
+    colors = {
+        "normal": ("#607F9B", "#263F59", "#12283D", "#9CBBD3") if dark else ("#FFFFFF", "#BBD9EE", "#779AB7", "#A3C5DF"),
+        "hover": ("#80C5E5", "#34698C", "#18394C", "#A3EFFF"),
+        "pressed": ("#4B8CB0", "#24516F", "#102D45", "#9EEAFF"),
+        "busy": ("#B95E63", "#732B3A", "#421824", "#F59B9B"),
+        "done": ("#458E76", "#235846", "#123B2C", "#85DFB9"),
+        "disabled": ("#788797", "#526171", "#394857", "#8494A4") if dark else ("#E5EAF0", "#C9D3DE", "#AAB7C5", "#B8C6D3"),
+    }
+    def rgb(h):
+        return tuple(int(h[i:i+2], 16) for i in (1, 3, 5))
+    def blend(a, b, t):
+        return "#%02x%02x%02x" % tuple(round(x+(y-x)*t) for x,y in zip(rgb(a),rgb(b)))
+    if not hasattr(app, "_glass_images"):
+        app._glass_images = {k: tk.PhotoImage(master=app.root, width=28, height=28) for k in colors}
+        for prefix, normal in (("Glass", "normal"), ("GlassBusy", "busy"), ("GlassDone", "done"),
+                               ("GlassTile", "normal"), ("GlassTileBusy", "busy"), ("GlassTileDone", "done")):
+            element = prefix + ".surface"
+            images = app._glass_images
+            style.element_create(element, "image", images[normal],
+                                 ("disabled", images["disabled"]),
+                                 ("pressed", images["pressed"] if normal == "normal" else images[normal]),
+                                 ("active", images["hover"] if normal == "normal" else images[normal]),
+                                 border=(9, 9, 9, 9), sticky="nsew")
+            style.layout(prefix + ".TButton", [(element, {"sticky": "nsew", "children": [
+                ("Button.focus", {"sticky": "nsew", "children": [
+                    ("Button.padding", {"sticky": "nsew", "children": [
+                        ("Button.label", {"sticky": "nsew"})]})]})]})])
+    for key, (top, bottom, shadow, edge) in colors.items():
+        img = app._glass_images[key]
+        img.blank()
+        inset = 3 if key == "pressed" else 0
+        face_bottom = 24 if key == "pressed" else 21
+        for y in range(28):
+            for x in range(28):
+                # Rounded silhouette, bevel, and a darker extruded base.
+                cx = min(max(x, 6), 21)
+                cy = min(max(y, 6 + inset), 21)
+                if (x-cx)**2 + (y-cy)**2 > 36 or y < inset:
+                    continue
+                if y > face_bottom:
+                    c = shadow
+                elif x in (0, 27) or y == inset:
+                    c = edge
+                elif y == inset + 1:
+                    c = blend(top, "#FFFFFF", .45)
+                else:
+                    c = blend(top, bottom, min(1, (y-inset)/max(1, face_bottom-inset)))
+                img.put(c, (x, y))
+    for prefix in ("Glass", "GlassBusy", "GlassDone", "GlassTile", "GlassTileBusy", "GlassTileDone"):
+        tile = prefix.startswith("GlassTile")
+        fg = "#F2FAFF" if dark or prefix.endswith(("Busy", "Done")) else "#17324D"
+        style.configure(prefix+".TButton", foreground=fg, font=("Segoe UI", 9, "bold"),
+                        padding=(7, 9 if tile else 6), anchor="center", justify="center")
+        style.map(prefix+".TButton", foreground=[("disabled", palette["muted"]),
+                  ("active", "#F2FAFF")])
+
+
 class App:
     PALETTES = {
         "light": {"bg": "#F3F6FA", "surface": "#FFFFFF", "text": "#172033",
@@ -590,12 +703,12 @@ class App:
             self.equalizer_success_until = 0.0
         offset = 1 if self.design == "glassy_modern" else 0
         ttk.Label(titlebar, text=f"v{APP_VERSION}", style="RibbonVersion.TLabel").grid(row=0, column=1 + offset, padx=(8, 16))
-        self.theme_btn = ttk.Button(titlebar, text="🌙  " + tr("Tryb ciemny"),
+        self.theme_btn = GlassButton(titlebar, text="🌙  " + tr("Tryb ciemny"),
                                     command=self.toggle_theme, width=15, style="RibbonSmall.TButton")
         self.theme_btn.grid(row=0, column=2 + offset, padx=(0, 6))
-        ttk.Button(titlebar, text=tr("O programie"), command=self.show_about,
+        GlassButton(titlebar, text=tr("O programie"), command=self.show_about,
                    width=12, style="RibbonSmall.TButton").grid(row=0, column=3 + offset, padx=(0, 6))
-        ttk.Button(titlebar, text="❔  Pomoc", command=self.show_help,
+        GlassButton(titlebar, text="❔  Pomoc", command=self.show_help,
                    width=10, style="RibbonSmall.TButton").grid(row=0, column=4 + offset)
 
         tabs = ttk.Frame(self.root, style="RibbonTabs.TFrame", padding=(14, 0, 14, 0))
@@ -620,7 +733,7 @@ class App:
         folder_row.pack(fill="x")
         self.folder_entry = ttk.Entry(folder_row, textvariable=self.folder, style="App.TEntry")
         self.folder_entry.pack(side="left", fill="x", expand=True)
-        ttk.Button(folder_row, text="…", width=3, command=self.choose,
+        GlassButton(folder_row, text="…", width=3, command=self.choose,
                    style="RibbonSmall.TButton").pack(side="left", padx=(5, 0))
 
         # Group 2 — scan controls.
@@ -638,11 +751,11 @@ class App:
         self.threshold.trace_add("write", lambda *_: self.th_label.config(text=f"{self.threshold.get():.0%}"))
         scan_buttons = ttk.Frame(scan, style="RibbonGroup.TFrame")
         scan_buttons.pack(fill="x")
-        self.scan_btn = ttk.Button(scan_buttons, text=tr("▶  Skanuj"), command=self.start_scan,
+        self.scan_btn = GlassButton(scan_buttons, text=tr("▶  Skanuj"), command=self.start_scan,
                                    width=14, style="Scan.TButton" if self.design == "glassy_modern" else "Primary.TButton")
         self.scan_btn.pack(side="left")
         ttk.Frame(scan_buttons, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
-        self.stop_btn = ttk.Button(scan_buttons, text="■  Stop", command=self.stop_scan,
+        self.stop_btn = GlassButton(scan_buttons, text="■  Stop", command=self.stop_scan,
                                    width=8, style="Stop.TButton" if self.design == "glassy_modern" else "Danger.TButton", state="disabled")
         # Stop is handled by the scan toggle.
 
@@ -652,7 +765,7 @@ class App:
         for col in range(4):
             tools.columnconfigure(col, weight=1, uniform="desktop_tools")
         def tile(label, command, row, col):
-            button = ttk.Button(tools, text=label, command=command, width=23, style="Desktop.TButton")
+            button = GlassButton(tools, text=label, command=command, width=23, style="Desktop.TButton")
             button.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
             return button
         self.tag_btn = tile("◎ Uzupełnij tagi z internetu", self.start_tag_completion, 0, 0)
@@ -663,7 +776,7 @@ class App:
         tile("↓ Eksport CSV", self.export_csv, 1, 1)
         tile("☑ Zaznacz kopie", self.select_suggested_duplicates, 1, 2)
         tile("→ Przenieś do Duplikaty", self.move_selected, 1, 3)
-        self.stop_play_btn = ttk.Button(tools, state="disabled")
+        self.stop_play_btn = GlassButton(tools, state="disabled")
         # Short explanatory line under the ribbon.
         hint = ttk.Frame(self.root, style="App.TFrame", padding=(14, 2, 14, 7))
         hint.grid(row=3, column=0, sticky="nsew")
@@ -831,6 +944,7 @@ class App:
         self.style.configure("Danger.TButton", background=p["surface"], foreground="#DC2626",
                              padding=(10, 8), borderwidth=1, bordercolor=p["border"])
         self.style.map("Danger.TButton", background=[("active", p["border"])])
+        install_glass_styles(self, p)
         self.theme_btn.configure(text=("☀️  " + tr("Tryb jasny")) if self.theme_name == "dark" else ("🌙  " + tr("Tryb ciemny")))
 
     def _animate_equalizer(self):
@@ -951,7 +1065,7 @@ class App:
             help_text.insert("end", heading + "\n", "heading")
             help_text.insert("end", body + "\n\n", "body")
         help_text.configure(state="disabled")
-        ttk.Button(frame, text="Zamknij", command=win.destroy,
+        GlassButton(frame, text="Zamknij", command=win.destroy,
                    style="Primary.TButton").pack(anchor="e", pady=(12, 0))
 
     def show_about(self):
@@ -977,7 +1091,7 @@ class App:
         box.pack(fill="both", expand=True, pady=(6, 12))
         box.insert("1.0", COPYRIGHT + "\n\n" + LICENSE_TEXT)
         box.configure(state="disabled")
-        ttk.Button(frame, text="Zamknij", command=win.destroy, style="Primary.TButton").pack(anchor="e")
+        GlassButton(frame, text="Zamknij", command=win.destroy, style="Primary.TButton").pack(anchor="e")
 
     def choose(self):
         path = filedialog.askdirectory(title=tr("Wybierz folder z plikami MP3"), initialdir=self.folder.get() if Path(self.folder.get()).is_dir() else None)
