@@ -43,6 +43,40 @@ with tempfile.TemporaryDirectory() as temp:
                 app.results = [(studio, "DUPLIKAT — podobny utwór", "90%", True)]
                 app.render_inventory()
                 assert len(app.tree.get_children()) == 3
+                root.update()
+                initial_widths = {c: app.tree.column(c, "width") for c in ("path", "tags")}
+                assert all(width >= 340 for width in initial_widths.values()), initial_widths
+                assert all(app.tree.column(c, "minwidth") >= 340 for c in ("path", "tags"))
+                assert all(not app.tree.column(c, "stretch") for c in app.tree["columns"])
+                # Shrinking the window must not crush either text column.
+                root.geometry("980x620")
+                root.update()
+                assert {c: app.tree.column(c, "width") for c in initial_widths} == initial_widths
+                assert app.tree.xview()[1] < 1.0, app.tree.xview()
+                app.tree.xview_moveto(1.0)
+                root.update()
+                assert app.tree.xview()[0] > 0.0, app.tree.xview()
+                app.tree.xview_moveto(0.0)
+                # A manually resized column survives a filter refresh; a
+                # double-click/autofit resets that override.
+                app._manual_tree_widths["path"] = initial_widths["path"] + 85
+                app.set_filter("all")
+                root.update()
+                assert app.tree.column("path", "width") == initial_widths["path"] + 85
+                app._fit_tree_columns("path")
+                assert "path" not in app._manual_tree_widths
+                assert app.tree.column("path", "width") >= 340
+                # Long values can be read in the native tooltip.
+                row = app.tree.get_children()[0]
+                app._cell_tip_target = (row, "path")
+                app._show_cell_tooltip(row, "path")
+                root.update()
+                assert app._cell_tip is not None
+                assert app.tree.set(row, "path") in app._cell_tip.winfo_children()[0].cget("text")
+                app._hide_cell_tooltip()
+                assert app._cell_tip is None
+                root.geometry("1040x660")
+                root.update()
                 for view in ("duplicates", "live", "review"):
                     app.set_filter(view)
                     assert len(app.tree.get_children()) == 1, view
@@ -52,7 +86,11 @@ with tempfile.TemporaryDirectory() as temp:
                 assert app.selected_paths() == [studio["path"]]
                 app.toggle_theme()
                 root.update()
+                assert app.tree.column("path", "width") >= 340
+                assert app.tree.column("tags", "width") >= 340
                 app.toggle_theme()
                 root.update()
+                assert app.tree.column("path", "width") >= 340
+                assert app.tree.column("tags", "width") >= 340
             finally:
                 root.destroy()

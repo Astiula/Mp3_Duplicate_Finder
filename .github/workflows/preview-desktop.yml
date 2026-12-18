@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/preview-desktop.yml"
       - "tools/preview_desktop.py"
+      - "source/mp3_duplikaty.py"
   workflow_dispatch:
 permissions:
   contents: read

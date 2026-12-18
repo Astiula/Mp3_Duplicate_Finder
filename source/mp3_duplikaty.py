@@ -633,6 +633,20 @@ def install_glass_styles(app, palette):
 
 
 class App:
+    # Column title, initial width, readable minimum, auto-fit maximum.
+    # All columns are non-stretching, so resizing the window never crushes
+    # paths or tags. The always-visible scrollbar handles overflow.
+    COLUMN_SPECS = (
+        ("kind", "RODZAJ DOPASOWANIA", 255, 170, 320),
+        ("similarity", "ZGODNOŚĆ", 95, 78, 115),
+        ("quality", "JAKOŚĆ MP3", 115, 100, 150),
+        ("size", "ROZMIAR", 85, 72, 110),
+        ("path", "LOKALIZACJA PLIKU", 390, 340, 640),
+        ("tags", "TAG MP3", 400, 340, 680),
+        ("tag_comparison", "PORÓWNANIE TAGÓW", 185, 155, 280),
+        ("version", "WERSJA / ŹRÓDŁO", 170, 145, 300),
+        ("verification", "TAG ↔ AUDIO", 180, 155, 320),
+    )
     PALETTES = {
         "light": {"bg": "#F3F6FA", "surface": "#FFFFFF", "text": "#172033",
                   "muted": "#64748B", "accent": "#2563EB", "accent_hover": "#1D4ED8",
@@ -656,6 +670,11 @@ class App:
         self.cache_items = {}
         self.filter_name = "all"
         self.filter_buttons = {}
+        self._manual_tree_widths = {}
+        self._tree_resize_column = None
+        self._cell_tip = None
+        self._cell_tip_after = None
+        self._cell_tip_target = None
         self.scan_mode = None
         self.inventory_folder = None
         self.duplicate_scan_valid = False
@@ -687,6 +706,7 @@ class App:
         self.reset_concert_destination(only_empty=True)
         self._build()
         self.apply_theme()
+        self._fit_tree_columns()
         if self.design == "glassy_modern":
             self._animate_equalizer()
         self.root.after(100, self._poll)
@@ -850,16 +870,11 @@ class App:
         table_wrap.grid(row=2, column=0, sticky="nsew")
         table_wrap.grid_rowconfigure(0, weight=1)
         table_wrap.grid_columnconfigure(0, weight=1)
-        cols = ("kind", "similarity", "quality", "size", "path", "tags", "tag_comparison", "version", "verification")
+        cols = tuple(spec[0] for spec in self.COLUMN_SPECS)
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", selectmode="extended")
-        for c, title, width in [("kind", "RODZAJ DOPASOWANIA", 260), ("similarity", "ZGODNOŚĆ", 95),
-                                ("quality", "JAKOŚĆ MP3", 115), ("size", "ROZMIAR", 90),
-                                ("path", "LOKALIZACJA PLIKU", 360),
-                                ("tags", "TAG MP3", 220), ("tag_comparison", "PORÓWNANIE TAGÓW", 185), ("version", "WERSJA / ŹRÓDŁO", 170),
-                                ("verification", "TAG ↔ AUDIO", 180)]:
-            self.tree.heading(c, text=tr(title))
-            self.tree.column(c, width=width, minwidth=75 if c in ("path", "tags", "version", "verification") else min(width, 110),
-                             stretch=(c in ("path", "tags")), anchor="w")
+        for column, title, width, minimum, _maximum in self.COLUMN_SPECS:
+            self.tree.heading(column, text=tr(title))
+            self.tree.column(column, width=width, minwidth=minimum, stretch=False, anchor="w")
         yscroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.tree.yview)
         xscroll = ttk.Scrollbar(hint, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
@@ -867,7 +882,14 @@ class App:
         yscroll.grid(row=0, column=1, sticky="ns")
         xscroll.grid(row=3, column=0, sticky="ew", padx=(7, 0))
         self.tree.tag_configure("lower_quality", foreground="#DC2626")
-        self.tree.bind("<Double-1>", lambda e: self.open_location())
+        self.tree.bind("<ButtonPress-1>", self._tree_press)
+        self.tree.bind("<ButtonRelease-1>", self._tree_release)
+        self.tree.bind("<Double-1>", self._tree_double_click)
+        self.tree.bind("<Motion>", self._tree_motion)
+        self.tree.bind("<Leave>", self._hide_cell_tooltip)
+        self.tree.bind("<MouseWheel>", self._hide_cell_tooltip, add="+")
+        self.tree.bind("<Button-4>", self._hide_cell_tooltip, add="+")
+        self.tree.bind("<Button-5>", self._hide_cell_tooltip, add="+")
 
         destination = ttk.Frame(hint, style="RibbonGroup.TFrame", padding=(8, 6))
         destination.grid(row=4, column=0, sticky="ew", pady=(7, 0))
@@ -1033,6 +1055,7 @@ class App:
         self.root.after(50 if active else 100, self._animate_equalizer)
 
     def toggle_theme(self):
+        self._hide_cell_tooltip()
         self.theme_name = "dark" if self.theme_name == "light" else "light"
         self.save_theme()
         self.apply_theme()
@@ -1127,7 +1150,13 @@ class App:
              "Brak tagu i niejednoznaczna lokalizacja oznaczają pominięcie pliku. "
              "Foldery koncertów i duplikatów są pomijane. Lista przeniesień wymaga potwierdzenia. "
              "Program nie nadpisuje plików i zapisuje lokalny raport CSV z przeniesień."),
-            ("10. Zatrzymywanie i ustawienia",
+            ("10. Szerokość kolumn",
+             "Lokalizacja pliku i Tag MP3 mają większą minimalną szerokość. "
+             "Kolejne kolumny można zobaczyć, przesuwając poziomy pasek przewijania. "
+             "Przeciągnij krawędź nagłówka, by zmienić szerokość, lub kliknij ją dwukrotnie, "
+             "żeby dopasować kolumnę do treści. Po zatrzymaniu kursora nad skróconą lokalizacją "
+             "lub tagiem pojawia się pełny tekst."),
+            ("11. Zatrzymywanie i ustawienia",
              "„Stop” zatrzymuje bieżące skanowanie i pozostawia dotychczas zebrane wyniki. "
              "Program zapamiętuje ostatnio używany folder oraz wybrany motyw jasny lub ciemny. "
              "Pasek stanu pokazuje postęp i liczbę znalezionych oraz przeskanowanych plików."),
@@ -1273,6 +1302,7 @@ class App:
             str(item["path"]), tag_summary(item), self.duplicate_tag_text(item), self.version_text(item), self.verification_text(item)), tags=tags)
 
     def render_inventory(self, auto_select=False):
+        self._hide_cell_tooltip()
         self.tree.delete(*self.tree.get_children())
         by_path = {str(item["path"]): (kind, score, duplicate)
                    for item, kind, score, duplicate in self.results}
@@ -1838,6 +1868,7 @@ class App:
         self.progress.configure(mode="determinate", maximum=1, value=0)
         self.scan_counts.set("Znalezione pliki: 0  |  Przeskanowane: 0/0")
         self.status.set(tr("Wyszukiwanie plików MP3…"))
+        self._hide_cell_tooltip()
         self.tree.delete(*self.tree.get_children())
         self.results = []
         self.scanned_items = []
@@ -2196,28 +2227,140 @@ class App:
                 pass
         self.root.after(100, self._poll)
 
-    def _fit_tree_columns(self):
-        """Size columns to headings and visible data, with practical width limits."""
-        try:
-            import tkinter.font as tkfont
-            font = tkfont.nametofont("TkDefaultFont")
-            limits = {"kind": (150, 320), "similarity": (72, 110),
-                      "quality": (100, 150), "size": (70, 105),
-                      "path": (180, 620), "tags": (160, 520), "tag_comparison": (150, 260), "version": (138, 220), "verification": (140, 230)}
-            headings = {"kind": "RODZAJ DOPASOWANIA", "similarity": "ZGODNOŚĆ",
-                        "quality": "JAKOŚĆ MP3", "size": "ROZMIAR",
-                        "path": "LOKALIZACJA PLIKU", "tags": "TAG MP3", "tag_comparison": "PORÓWNANIE TAGÓW", "version": "WERSJA / ŹRÓDŁO", "verification": "TAG ↔ AUDIO"}
-            children = self.tree.get_children("")
-            for index, column in enumerate(self.tree["columns"]):
-                low, high = limits[column]
-                measured = font.measure(headings[column]) + 30
-                for iid in children[:250]:
-                    values = self.tree.item(iid, "values")
-                    if index < len(values):
-                        measured = max(measured, font.measure(str(values[index])) + 24)
-                self.tree.column(column, width=max(low, min(high, measured)))
-        except Exception:
-            pass
+    def _tree_font(self, style_name):
+        import tkinter.font as tkfont
+        return tkfont.Font(root=self.root, font=self.style.lookup(style_name, "font") or "TkDefaultFont")
+
+    def _fit_tree_columns(self, force_column=None):
+        """Keep readable fixed minima. Overflow uses the horizontal scrollbar."""
+        body = self._tree_font("Treeview")
+        heading = self._tree_font("Treeview.Heading")
+        self._tree_body_font = body
+        children = self.tree.get_children("")
+        # Sample across the whole library, rather than only the first artist.
+        step = max(1, (len(children) + 239) // 240)
+        sample = list(children[::step])
+        if children and children[-1] not in sample:
+            sample.append(children[-1])
+        values = [self.tree.item(iid, "values") for iid in sample]
+        dpi = max(1.0, float(self.root.tk.call("tk", "scaling")) / (96 / 72))
+        for index, (column, _, default, minimum, maximum) in enumerate(self.COLUMN_SPECS):
+            if force_column and column != force_column:
+                continue
+            minimum_px = max(round(minimum * dpi), heading.measure(self.tree.heading(column, "text")) + 28)
+            maximum_px = max(minimum_px, round(maximum * dpi))
+            measured = max(minimum_px, heading.measure(self.tree.heading(column, "text")) + 28)
+            if not values:
+                measured = max(measured, round(default * dpi))
+            for row in values:
+                if index < len(row):
+                    measured = max(measured, body.measure(str(row[index])) + 24)
+            if force_column:
+                self._manual_tree_widths.pop(column, None)
+            width = self._manual_tree_widths.get(column, min(maximum_px, measured))
+            # stretch=False is essential: Tk otherwise collapses the longest
+            # text columns to their former 75px minimum on <Configure>.
+            self.tree.column(column, width=max(minimum_px, width), minwidth=minimum_px, stretch=False)
+
+    def _tree_press(self, event):
+        self._hide_cell_tooltip()
+        self._tree_resize_column = None
+        if self.tree.identify_region(event.x, event.y) == "separator":
+            number = self.tree.identify_column(event.x)
+            if number.startswith("#") and number[1:].isdigit():
+                index = int(number[1:]) - 1
+                columns = self.tree["columns"]
+                if 0 <= index < len(columns):
+                    column = columns[index]
+                    self._tree_resize_column = (column, self.tree.column(column, "width"))
+
+    def _tree_release(self, _event):
+        resize = self._tree_resize_column
+        self._tree_resize_column = None
+        if resize:
+            column, old_width = resize
+            def remember():
+                new_width = self.tree.column(column, "width")
+                if new_width != old_width:
+                    self._manual_tree_widths[column] = new_width
+            self.root.after_idle(remember)
+
+    def _tree_double_click(self, event):
+        region = self.tree.identify_region(event.x, event.y)
+        if region == "separator":
+            number = self.tree.identify_column(event.x)
+            if number.startswith("#") and number[1:].isdigit():
+                index = int(number[1:]) - 1
+                if 0 <= index < len(self.tree["columns"]):
+                    self._tree_resize_column = None
+                    self._fit_tree_columns(self.tree["columns"][index])
+            return "break"
+        if region == "cell":
+            self.open_location()
+
+    def _hide_cell_tooltip(self, _event=None):
+        if self._cell_tip_after is not None:
+            self.root.after_cancel(self._cell_tip_after)
+            self._cell_tip_after = None
+        if self._cell_tip is not None:
+            self._cell_tip.destroy()
+            self._cell_tip = None
+        self._cell_tip_target = None
+
+    def _tree_motion(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            self._hide_cell_tooltip()
+            return
+        iid = self.tree.identify_row(event.y)
+        number = self.tree.identify_column(event.x)
+        if not iid or not number.startswith("#") or not number[1:].isdigit():
+            self._hide_cell_tooltip()
+            return
+        index = int(number[1:]) - 1
+        columns = self.tree["columns"]
+        if not 0 <= index < len(columns) or columns[index] not in ("path", "tags"):
+            self._hide_cell_tooltip()
+            return
+        column = columns[index]
+        target = (iid, column)
+        if self._cell_tip_target == target:
+            return
+        self._hide_cell_tooltip()
+        value = self.tree.set(iid, column)
+        bbox = self.tree.bbox(iid, column)
+        if not value or not bbox:
+            return
+        x, _, width, _ = bbox
+        visible_width = max(0, min(x + width, self.tree.winfo_width()) - max(x, 0))
+        font = getattr(self, "_tree_body_font", None) or self._tree_font("Treeview")
+        if font.measure(value) + 15 <= visible_width:
+            return
+        self._cell_tip_target = target
+        self._cell_tip_after = self.root.after(500, lambda: self._show_cell_tooltip(iid, column))
+
+    def _show_cell_tooltip(self, iid, column):
+        self._cell_tip_after = None
+        if self._cell_tip_target != (iid, column) or not self.tree.exists(iid):
+            return
+        value = self.tree.set(iid, column)
+        if not value:
+            return
+        pointer_x, pointer_y = self.root.winfo_pointerxy()
+        tip = tk.Toplevel(self.root)
+        tip.withdraw()
+        tip.overrideredirect(True)
+        tip.attributes("-topmost", True)
+        palette = self.PALETTES[self.theme_name]
+        text = self.tree.heading(column, "text") + "\n" + value
+        tk.Label(tip, text=text, justify="left", anchor="w", wraplength=min(720, max(240, self.root.winfo_screenwidth()-70)),
+                 background=palette["surface"], foreground=palette["text"], relief="solid", borderwidth=1,
+                 padx=10, pady=7, font=("Segoe UI", 10)).pack(fill="both", expand=True)
+        tip.update_idletasks()
+        x = max(0, min(pointer_x + 14, self.root.winfo_screenwidth() - tip.winfo_reqwidth() - 8))
+        y = max(0, min(pointer_y + 20, self.root.winfo_screenheight() - tip.winfo_reqheight() - 8))
+        tip.geometry(f"+{x}+{y}")
+        self._cell_tip = tip
+        tip.deiconify()
 
     def select_suggested_duplicates(self):
         """Select only duplicate copies; canonical originals are never selected."""

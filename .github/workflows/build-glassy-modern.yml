@@ -138,6 +138,10 @@ jobs:
              lokalizacje są pomijane, podobnie foldery koncertów i duplikatów.
              Podfoldery albumów we właściwym folderze wykonawcy pozostają.
              Raport przeniesień CSV jest zapisywany lokalnie.
+          10. Lokalizacja pliku i Tag MP3 nie zwężają się przy zmianie okna.
+              Użyj poziomego paska przewijania, przeciągnij krawędź nagłówka
+              lub kliknij ją dwukrotnie, aby dopasować szerokość. Zatrzymaj
+              kursor nad skróconą lokalizacją lub tagiem, aby wyświetlić pełny tekst.
 
           Program ma jasny i ciemny motyw (wybor zapamietywany automatycznie)
           oraz okno O programie z informacja o autorze i licencjach.
