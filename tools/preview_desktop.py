@@ -16,6 +16,51 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 import mp3_duplikaty as app
 
 
+def set_preview_display():
+    """Request a supported temporary display mode, never change the registry."""
+    class ModeUnion(ctypes.Union):
+        _fields_ = [("display", ctypes.c_byte * 16)]
+    class DevMode(ctypes.Structure):
+        _anonymous_ = ("union",)
+        _fields_ = [
+            ("dmDeviceName", wintypes.WCHAR * 32),
+            ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
+            ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD),
+            ("dmFields", wintypes.DWORD), ("union", ModeUnion),
+            ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+            ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short),
+            ("dmCollate", ctypes.c_short), ("dmFormName", wintypes.WCHAR * 32),
+            ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+            ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD),
+            ("dmDisplayFlags", wintypes.DWORD), ("dmDisplayFrequency", wintypes.DWORD),
+            ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+            ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD),
+            ("dmReserved1", wintypes.DWORD), ("dmReserved2", wintypes.DWORD),
+            ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
+    user32 = ctypes.windll.user32
+    user32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DevMode)]
+    user32.EnumDisplaySettingsW.restype = wintypes.BOOL
+    user32.ChangeDisplaySettingsW.argtypes = [ctypes.POINTER(DevMode), wintypes.DWORD]
+    user32.ChangeDisplaySettingsW.restype = wintypes.LONG
+    available = []
+    for index in range(512):
+        mode = DevMode()
+        mode.dmSize = ctypes.sizeof(mode)
+        if not user32.EnumDisplaySettingsW(None, index, ctypes.byref(mode)):
+            break
+        if mode.dmPelsWidth >= 1480 and mode.dmPelsHeight >= 940 and mode.dmBitsPerPel >= 24:
+            available.append(mode)
+    print("Suitable display modes:", [(m.dmPelsWidth, m.dmPelsHeight) for m in available[:12]], flush=True)
+    for mode in sorted(available, key=lambda x: x.dmPelsWidth * x.dmPelsHeight):
+        mode.dmFields = 0x00080000 | 0x00100000 | 0x00040000
+        if user32.ChangeDisplaySettingsW(ctypes.byref(mode), 2) == 0:
+            result = user32.ChangeDisplaySettingsW(ctypes.byref(mode), 0)
+            print("Temporary display mode result:", result, flush=True)
+            if result == 0:
+                time.sleep(.5)
+                return
+
+
 def capture(root):
     root.deiconify()
     root.lift()
@@ -142,14 +187,20 @@ def main():
     out = Path("desktop-preview")
     out.mkdir(exist_ok=True)
     app.LANGUAGE = "pl"
+    try:
+        set_preview_display()
+    except Exception as exc:
+        print("Temporary display mode unavailable:", exc, flush=True)
     with tempfile.TemporaryDirectory() as temp, patch.object(app, "settings_path", return_value=Path(temp) / "settings.json"):
         root = tk.Tk()
         ui = app.App(root)
-        # The runner has a smaller desktop than a typical user's monitor.
-        # Allow a wider native off-screen window for PrintWindow capture.
-        root.maxsize(1920, 1080)
-        root.minsize(1440, 900)
-        root.geometry("1440x900+0+0")
+        # Always fit within the actually available Windows display;
+        # avoid capturing unpainted portions of an offscreen Tk window.
+        width = min(1440, root.winfo_screenwidth() - 24)
+        height = min(900, root.winfo_screenheight() - 100)
+        width = max(980, width)
+        height = max(620, height)
+        root.geometry(f"{width}x{height}+0+0")
         root.update_idletasks()
         root.update()
         print(f"Native window: {root.winfo_width()}x{root.winfo_height()}, display: {root.winfo_screenwidth()}x{root.winfo_screenheight()}", flush=True)
