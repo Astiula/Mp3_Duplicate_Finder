@@ -145,7 +145,14 @@ def main():
     with tempfile.TemporaryDirectory() as temp, patch.object(app, "settings_path", return_value=Path(temp) / "settings.json"):
         root = tk.Tk()
         ui = app.App(root)
+        # The runner has a smaller desktop than a typical user's monitor.
+        # Allow a wider native off-screen window for PrintWindow capture.
+        root.maxsize(1920, 1080)
+        root.minsize(1440, 900)
         root.geometry("1440x900+0+0")
+        root.update_idletasks()
+        root.update()
+        print(f"Native window: {root.winfo_width()}x{root.winfo_height()}, display: {root.winfo_screenwidth()}x{root.winfo_screenheight()}", flush=True)
         fixture(ui)
         for theme, filename in [
             ("light", "MP3_Duplicate_Finder_1.5.12_jasny.png"),
@@ -153,7 +160,9 @@ def main():
         ]:
             ui.theme_name = theme
             ui.apply_theme()
+            root.update_idletasks()
             ui.render_inventory(auto_select=True)
+            ui.tree.xview_moveto(0)
             image = capture(root)
             path = out / filename
             image.save(path, optimize=True)
