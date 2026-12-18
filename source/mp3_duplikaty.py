@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 from pathlib import Path
+from concerts import LIVE, REVIEW, OTHER, item_category, classify, excluded_directory, safe_move, assess_lookup
 
 try:
     import winsound
@@ -93,6 +94,22 @@ TRANSLATIONS = {
     "Nie udało się przygotować próbki audio.": "Could not prepare the audio preview.",
     "Zaznacz plik na liście wyników.": "Select a file in the results list.",
     "Zaznacz pliki na liście.": "Select files in the list.",
+    "Wszystkie": "All", "Duplikaty": "Duplicates", "Koncertowe": "Live",
+    "Do weryfikacji": "Review", "Znajdź koncertowe": "Find live tracks",
+    "Sprawdź LIVE z audio": "Verify live from audio", "Zaznacz koncertowe": "Select live tracks",
+    "Przenieś koncertowe": "Move live tracks", "Folder koncertów": "Live tracks folder",
+    "Wybierz": "Browse", "Pomoc": "Help", "Import CSV": "Import CSV",
+    "Zmień nazwę z tagu": "Rename from tag", "Zaznacz kopie": "Select copies",
+    "Przenieś do Duplikaty": "Move to Duplicates", "WERSJA / ŹRÓDŁO": "VERSION / SOURCE",
+    "TAG ↔ AUDIO": "TAG ↔ AUDIO", "TAG MP3": "MP3 TAG",
+    "Koncertowe (opis)": "Live (metadata)", "Możliwe live": "Possible live",
+    "Brak oznaczenia": "Unmarked", "Tytuł i wykonawca zgodne": "Title and artist match",
+    "Różnica — sprawdź": "Different — review", "Brak pełnego tagu": "Incomplete tag",
+    "Niejednoznaczne": "Ambiguous", "Brak dopasowania": "No match",
+    "Błąd weryfikacji": "Verification error", "Nie analizowano audio": "Audio not analyzed",
+    "BRAK DUPLIKATÓW": "NO DUPLICATES", "ANALIZA W TOKU…": "ANALYSIS IN PROGRESS…",
+    "Tytuł": "Title", "Album": "Album", "Komentarz": "Comment", "Nazwa pliku": "File name",
+    "Odcisk audio": "Audio fingerprint",
 }
 
 
@@ -199,6 +216,9 @@ def read_id3_tags(path):
             value = tags.get(key)
             if value:
                 result[key] = str(value).strip()
+        comments = tags.getall("COMM")
+        if comments:
+            result["COMM"] = " | ".join(" ".join(map(str, c.text)) for c in comments)
         return result
     except Exception:
         return {}
@@ -220,7 +240,7 @@ def encoded_chromaprint(path, fpcalc):
     raise RuntimeError("fpcalc nie zwrócił zakodowanego odcisku audio.")
 
 
-def acoustid_lookup(api_key, duration, fingerprint):
+def acoustid_lookup(api_key, duration, fingerprint, all_matches=False):
     # Fingerprints can be very long. POST avoids URL-length limits and is the
     # documented form-friendly way to submit the lookup parameters.
     form_data = urllib.parse.urlencode({
@@ -251,6 +271,8 @@ def acoustid_lookup(api_key, duration, fingerprint):
     matches = [(float(result.get("score", 0)), recording)
                for result in payload.get("results", [])
                for recording in result.get("recordings", [])]
+    if all_matches:
+        return matches
     return max(matches, key=lambda x: x[0]) if matches else (0.0, None)
 
 
@@ -491,20 +513,27 @@ class GlassButton(ttk.Button):
         self._busy = False
         self._flash = None
         self._icon = ""
+        self._glass_prefix = "Glass"
         if self._tile:
             label = kw.get("text", "")
             self._icon = label.split(" ", 1)[0]
+            self._glass_prefix = {"▶": "GlassTileBlue", "♫": "GlassTileTeal",
+                                  "✓": "GlassTileGold", "◎": "GlassTileViolet",
+                                  "✎": "GlassTileViolet", "☑": "GlassTileTeal",
+                                  "→": "GlassTileGold", "↑": "GlassTileBlue",
+                                  "↓": "GlassTileBlue"}.get(self._icon, "GlassTile")
             kw["text"] = self._format(label)
-            kw["width"] = 20
-        kw["style"] = "GlassTile.TButton" if self._tile else "Glass.TButton"
+            kw["width"] = 19
+        kw["style"] = self._glass_prefix + ".TButton"
         super().__init__(master, **kw)
 
     def _format(self, label):
         if not self._tile:
             return label
         parts = label.split(" ", 1)
-        if len(parts) == 2 and parts[0] in ("◎", "✎", "▶", "▣", "↑", "↓", "☑", "→", "■"):
-            return parts[0] + "\\n" + parts[1]
+        if len(parts) == 2 and parts[0] in ("◎", "✎", "▶", "▣", "↑", "↓", "☑", "→", "■", "♫", "✓"):
+            import textwrap
+            return parts[0] + "\n" + "\n".join(textwrap.wrap(parts[1].strip(), 19))
         return label
 
     def configure(self, cnf=None, **kw):
@@ -519,8 +548,7 @@ class GlassButton(ttk.Button):
             if self._flash is not None:
                 self.after_cancel(self._flash)
                 self._flash = None
-            prefix = "GlassTile" if self._tile else "Glass"
-            kw["style"] = prefix + ("Busy" if busy else "Done" if was_busy else "") + ".TButton"
+            kw["style"] = ("GlassTileBusy" if self._tile else "GlassBusy") + ".TButton" if busy else self._glass_prefix + ".TButton"
             kw["text"] = self._format(label)
             if was_busy and not busy:
                 self._flash = self.after(900, self._reset_style)
@@ -531,7 +559,7 @@ class GlassButton(ttk.Button):
     def _reset_style(self):
         self._flash = None
         if not self._busy:
-            super().configure(style="GlassTile.TButton" if self._tile else "Glass.TButton")
+            super().configure(style=self._glass_prefix + ".TButton")
 
 
 def install_glass_styles(app, palette):
@@ -539,6 +567,10 @@ def install_glass_styles(app, palette):
     dark = app.theme_name == "dark"
     # Nine-slice images preserve rounded corners as buttons resize.
     colors = {
+        "blue": ("#3B93CF", "#16557E", "#0A304D", "#9CE0FF"),
+        "teal": ("#2A9F91", "#155B54", "#103D3A", "#94F3DC"),
+        "gold": ("#AD7834", "#694313", "#452B0B", "#FFE2A3"),
+        "violet": ("#9975CF", "#5A3B89", "#382254", "#D7C2FF"),
         "normal": ("#607F9B", "#263F59", "#12283D", "#9CBBD3") if dark else ("#FFFFFF", "#BBD9EE", "#779AB7", "#A3C5DF"),
         "hover": ("#80C5E5", "#34698C", "#18394C", "#A3EFFF"),
         "pressed": ("#4B8CB0", "#24516F", "#102D45", "#9EEAFF"),
@@ -550,16 +582,19 @@ def install_glass_styles(app, palette):
         return tuple(int(h[i:i+2], 16) for i in (1, 3, 5))
     def blend(a, b, t):
         return "#%02x%02x%02x" % tuple(round(x+(y-x)*t) for x,y in zip(rgb(a),rgb(b)))
+    surfaces = (("Glass", "normal"), ("GlassBusy", "busy"), ("GlassDone", "done"),
+                ("GlassTile", "normal"), ("GlassTileBusy", "busy"), ("GlassTileDone", "done"),
+                ("GlassTileBlue", "blue"), ("GlassTileTeal", "teal"),
+                ("GlassTileGold", "gold"), ("GlassTileViolet", "violet"))
     if not hasattr(app, "_glass_images"):
         app._glass_images = {k: tk.PhotoImage(master=app.root, width=28, height=28) for k in colors}
-        for prefix, normal in (("Glass", "normal"), ("GlassBusy", "busy"), ("GlassDone", "done"),
-                               ("GlassTile", "normal"), ("GlassTileBusy", "busy"), ("GlassTileDone", "done")):
+        for prefix, normal in surfaces:
             element = prefix + ".surface"
             images = app._glass_images
             style.element_create(element, "image", images[normal],
                                  ("disabled", images["disabled"]),
-                                 ("pressed", images["pressed"] if normal == "normal" else images[normal]),
-                                 ("active", images["hover"] if normal == "normal" else images[normal]),
+                                 ("pressed", images["pressed"] if normal not in ("busy", "done") else images[normal]),
+                                 ("active", images["hover"] if normal not in ("busy", "done") else images[normal]),
                                  border=(9, 9, 9, 9), sticky="nsew")
             style.layout(prefix + ".TButton", [(element, {"sticky": "nsew", "children": [
                 ("Button.focus", {"sticky": "nsew", "children": [
@@ -586,9 +621,9 @@ def install_glass_styles(app, palette):
                 else:
                     c = blend(top, bottom, min(1, (y-inset)/max(1, face_bottom-inset)))
                 img.put(c, (x, y))
-    for prefix in ("Glass", "GlassBusy", "GlassDone", "GlassTile", "GlassTileBusy", "GlassTileDone"):
+    for prefix, normal in surfaces:
         tile = prefix.startswith("GlassTile")
-        fg = "#F2FAFF" if dark or prefix.endswith(("Busy", "Done")) else "#17324D"
+        fg = "#F2FAFF" if dark or normal != "normal" else "#17324D"
         style.configure(prefix+".TButton", foreground=fg, font=("Segoe UI", 9, "bold"),
                         padding=(7, 9 if tile else 6), anchor="center", justify="center")
         style.map(prefix+".TButton", foreground=[("disabled", palette["muted"]),
@@ -610,13 +645,19 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("1240x800")
+        self.root.geometry(f"{min(1440, root.winfo_screenwidth()-50)}x{min(900, root.winfo_screenheight()-90)}")
         # Minimalny rozmiar chroni stałe sekcje sterujące przed obcięciem.
-        self.root.minsize(980, 650)
+        self.root.minsize(980, 620)
         self.events = queue.Queue()
         self.results = []
         self.scanned_items = []
         self.cache_items = {}
+        self.filter_name = "all"
+        self.filter_buttons = {}
+        self.scan_mode = None
+        self.inventory_folder = None
+        self.duplicate_scan_valid = False
+        self.concert_destination = tk.StringVar()
         self.folder = tk.StringVar()
         self.status = tk.StringVar(value="Wybierz folder z muzyką, aby rozpocząć.")
         self.threshold = tk.DoubleVar(value=0.82)
@@ -637,6 +678,11 @@ class App:
         self.last_folder = self.load_last_folder()
         if self.last_folder:
             self.folder.set(self.last_folder)
+        try:
+            self.concert_destination.set(json.loads(settings_path().read_text(encoding="utf-8")).get("concert_destination", ""))
+        except Exception:
+            pass
+        self.reset_concert_destination(only_empty=True)
         self._build()
         self.apply_theme()
         if self.design == "glassy_modern":
@@ -664,7 +710,7 @@ class App:
                 current = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 pass
-            current.update({"theme": self.theme_name, "last_folder": self.folder.get().strip()})
+            current.update({"theme": self.theme_name, "last_folder": self.folder.get().strip(), "concert_destination": self.concert_destination.get()})
             if getattr(self, "acoustid_api_key", ""):
                 current["acoustid_api_key"] = self.acoustid_api_key
             path.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
@@ -708,7 +754,7 @@ class App:
         self.theme_btn.grid(row=0, column=2 + offset, padx=(0, 6))
         GlassButton(titlebar, text=tr("O programie"), command=self.show_about,
                    width=12, style="RibbonSmall.TButton").grid(row=0, column=3 + offset, padx=(0, 6))
-        GlassButton(titlebar, text="❔  Pomoc", command=self.show_help,
+        GlassButton(titlebar, text="❔  " + tr("Pomoc"), command=self.show_help,
                    width=10, style="RibbonSmall.TButton").grid(row=0, column=4 + offset)
 
         tabs = ttk.Frame(self.root, style="RibbonTabs.TFrame", padding=(14, 0, 14, 0))
@@ -724,63 +770,58 @@ class App:
         ribbon.grid_columnconfigure(3, weight=2)
         ribbon.grid_columnconfigure(4, weight=2)
 
-        # Group 1 — music library.
-        library = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
-        library.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
-        ttk.Label(library, text=tr("Biblioteka muzyczna"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
-        ttk.Label(library, text=tr("Folder do przeskanowania"), style="RibbonHint.TLabel").pack(anchor="w", pady=(3, 2))
+        # Folder and threshold stay above the two equal-height command rows.
+        ribbon.grid_columnconfigure(0, weight=1)
+        for col in range(1, 5):
+            ribbon.grid_columnconfigure(col, weight=0)
+        library = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(7, 2))
+        library.grid(row=0, column=0, sticky="ew", padx=(0, 7))
+        ttk.Label(library, text=tr("Folder do przeskanowania"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
         folder_row = ttk.Frame(library, style="RibbonGroup.TFrame")
         folder_row.pack(fill="x")
         self.folder_entry = ttk.Entry(folder_row, textvariable=self.folder, style="App.TEntry")
         self.folder_entry.pack(side="left", fill="x", expand=True)
-        GlassButton(folder_row, text="…", width=3, command=self.choose,
+        self.folder_entry.bind("<Return>", lambda _: self.reset_concert_destination())
+        GlassButton(folder_row, text="…", width=4, command=self.choose,
                    style="RibbonSmall.TButton").pack(side="left", padx=(5, 0))
 
-        # Group 2 — scan controls.
-        scan = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(9, 4))
-        scan.grid(row=0, column=1, sticky="nsew", padx=7)
-        ttk.Label(scan, text=tr("Skanowanie"), style="RibbonGroupTitle.TLabel").pack(anchor="w")
+        scan = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(7, 2))
+        scan.grid(row=0, column=1, columnspan=4, sticky="ew")
         threshold_row = ttk.Frame(scan, style="RibbonGroup.TFrame")
-        threshold_row.pack(fill="x", pady=(4, 1))
+        threshold_row.pack(fill="x", pady=(1, 2))
         ttk.Label(threshold_row, text=tr("Próg podobieństwa:"), style="RibbonHint.TLabel").pack(side="left")
         self.th_label = ttk.Label(threshold_row, text="82%", style="RibbonValue.TLabel")
         self.th_label.pack(side="right")
         self.threshold_scale = ttk.Scale(scan, from_=0.65, to=0.98, variable=self.threshold,
-                                         orient="horizontal")
-        self.threshold_scale.pack(fill="x", pady=(0, 5))
+                                         orient="horizontal", length=240)
+        self.threshold_scale.pack(fill="x", pady=(0, 2))
         self.threshold.trace_add("write", lambda *_: self.th_label.config(text=f"{self.threshold.get():.0%}"))
-        scan_buttons = ttk.Frame(scan, style="RibbonGroup.TFrame")
-        scan_buttons.pack(fill="x")
-        self.scan_btn = GlassButton(scan_buttons, text=tr("▶  Skanuj"), command=self.start_scan,
-                                   width=14, style="Scan.TButton" if self.design == "glassy_modern" else "Primary.TButton")
-        self.scan_btn.pack(side="left")
-        ttk.Frame(scan_buttons, style="RibbonGroup.TFrame").pack(side="left", fill="x", expand=True)
-        self.stop_btn = GlassButton(scan_buttons, text="■  Stop", command=self.stop_scan,
-                                   width=8, style="Stop.TButton" if self.design == "glassy_modern" else "Danger.TButton", state="disabled")
-        # Stop is handled by the scan toggle.
-
-        # Desktop toolbar: equal-width controls, two rows.
-        tools = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(6, 4))
-        tools.grid(row=0, column=2, columnspan=3, sticky="nsew", padx=7)
-        for col in range(4):
+        tools = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(3, 5))
+        tools.grid(row=1, column=0, columnspan=5, sticky="ew")
+        for col in range(6):
             tools.columnconfigure(col, weight=1, uniform="desktop_tools")
-        def tile(label, command, row, col):
-            button = GlassButton(tools, text=label, command=command, width=23, style="Desktop.TButton")
+        def tile(icon, label, command, row, col):
+            button = GlassButton(tools, text=icon + " " + tr(label), command=command, style="Desktop.TButton")
             button.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
             return button
-        self.tag_btn = tile("◎ Uzupełnij tagi z internetu", self.start_tag_completion, 0, 0)
-        self.rename_btn = tile("✎ Zmień nazwę z tagu", lambda: self.start_tag_completion(rename=True), 0, 1)
-        self.play_btn = tile("▶ Odsłuch 15 s", self.play_selected, 0, 2)
-        tile("▣ Otwórz folder", self.open_location, 0, 3)
-        tile("↑ Import CSV", self.import_csv, 1, 0)
-        tile("↓ Eksport CSV", self.export_csv, 1, 1)
-        tile("☑ Zaznacz kopie", self.select_suggested_duplicates, 1, 2)
-        tile("→ Przenieś do Duplikaty", self.move_selected, 1, 3)
+        self.scan_btn = tile("▶", "Skanuj", self.start_scan, 0, 0)
+        self.concert_btn = tile("♫", "Znajdź koncertowe", self.start_concert_scan, 0, 1)
+        self.verify_btn = tile("✓", "Sprawdź LIVE z audio", self.start_verification, 0, 2)
+        self.tag_btn = tile("◎", "Uzupełnij tagi z internetu", self.start_tag_completion, 0, 3)
+        self.rename_btn = tile("✎", "Zmień nazwę z tagu", lambda: self.start_tag_completion(rename=True), 0, 4)
+        self.play_btn = tile("▶", "Odsłuch 15 s", self.play_selected, 0, 5)
+        tile("↑", "Import CSV", self.import_csv, 1, 0)
+        tile("↓", "Eksport CSV", self.export_csv, 1, 1)
+        tile("☑", "Zaznacz kopie", self.select_suggested_duplicates, 1, 2)
+        tile("→", "Przenieś do Duplikaty", self.move_selected, 1, 3)
+        tile("☑", "Zaznacz koncertowe", self.select_concerts, 1, 4)
+        tile("▣", "Otwórz folder", self.open_location, 1, 5)
+        self.stop_btn = GlassButton(tools, state="disabled")
         self.stop_play_btn = GlassButton(tools, state="disabled")
         # Short explanatory line under the ribbon.
         hint = ttk.Frame(self.root, style="App.TFrame", padding=(14, 2, 14, 7))
         hint.grid(row=3, column=0, sticky="nsew")
-        hint.grid_rowconfigure(2 if UI_DESIGN == "dashboard" else 1, weight=1)
+        hint.grid_rowconfigure(2, weight=1)
         hint.grid_columnconfigure(0, weight=1)
         results_head = ttk.Frame(hint, style="App.TFrame")
         results_head.grid(row=0, column=0, sticky="ew", pady=(0, 7))
@@ -791,46 +832,48 @@ class App:
                                      style="ResultsCount.TLabel")
         self.count_label.grid(row=0, column=1, sticky="e")
 
-        if UI_DESIGN == "dashboard":
-            metrics = ttk.Frame(hint, style="App.TFrame")
-            metrics.grid(row=1, column=0, sticky="ew", pady=(0, 7))
-            for col in range(3):
-                metrics.grid_columnconfigure(col, weight=1)
-            self.dashboard_threshold = tk.StringVar(value="82%")
-            self.dashboard_status = tk.StringVar(value="GOTOWY")
-            self.dashboard_results = tk.StringVar(value="0")
-            self.threshold.trace_add("write", lambda *_: self.dashboard_threshold.set(f"{self.threshold.get():.0%}"))
-            for col, (caption, value) in enumerate((
-                ("PRÓG PODOBIEŃSTWA", self.dashboard_threshold),
-                ("STATUS ANALIZY", self.dashboard_status),
-                ("GRUPY DUPLIKATÓW", self.dashboard_results)
-            )):
-                metric = ttk.Frame(metrics, style="Card.TFrame", padding=(12, 7))
-                metric.grid(row=0, column=col, sticky="ew", padx=(0, 5))
-                ttk.Label(metric, text=caption, style="RibbonHint.TLabel").pack(anchor="w")
-                ttk.Label(metric, textvariable=value, style="Value.TLabel").pack(anchor="w", pady=(2, 0))
+        filters = ttk.Frame(hint, style="App.TFrame")
+        filters.grid(row=1, column=0, sticky="ew", pady=(0, 5))
+        self.filter_labels = {"all": "Wszystkie", "duplicates": "Duplikaty",
+                              "live": "Koncertowe", "review": "Do weryfikacji"}
+        for name, label in self.filter_labels.items():
+            button = ttk.Button(filters, text=tr(label), command=lambda n=name: self.set_filter(n),
+                                style="Filter.TButton", width=18)
+            button.pack(side="left", padx=(0, 5))
+            self.filter_buttons[name] = button
         table_wrap = ttk.Frame(hint, style="Card.TFrame", padding=7)
-        table_wrap.grid(row=2 if UI_DESIGN == "dashboard" else 1, column=0, sticky="nsew")
+        table_wrap.grid(row=2, column=0, sticky="nsew")
         table_wrap.grid_rowconfigure(0, weight=1)
         table_wrap.grid_columnconfigure(0, weight=1)
-        cols = ("kind", "similarity", "quality", "size", "path", "tags")
+        cols = ("kind", "similarity", "quality", "size", "path", "tags", "version", "verification")
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", selectmode="extended")
         for c, title, width in [("kind", "RODZAJ DOPASOWANIA", 260), ("similarity", "ZGODNOŚĆ", 95),
                                 ("quality", "JAKOŚĆ MP3", 115), ("size", "ROZMIAR", 90),
                                 ("path", "LOKALIZACJA PLIKU", 360),
-                                ("tags", "TAG MP3", 300)]:
+                                ("tags", "TAG MP3", 220), ("version", "WERSJA / ŹRÓDŁO", 170),
+                                ("verification", "TAG ↔ AUDIO", 180)]:
             self.tree.heading(c, text=tr(title))
-            self.tree.column(c, width=width, minwidth=70 if c in ("path", "tags") else width,
+            self.tree.column(c, width=width, minwidth=75 if c in ("path", "tags", "version", "verification") else min(width, 110),
                              stretch=(c in ("path", "tags")), anchor="w")
         yscroll = ttk.Scrollbar(table_wrap, orient="vertical", command=self.tree.yview)
         xscroll = ttk.Scrollbar(hint, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         yscroll.grid(row=0, column=1, sticky="ns")
-        xscroll.grid(row=3 if UI_DESIGN == "dashboard" else 2, column=0, sticky="ew", padx=(7, 0))
+        xscroll.grid(row=3, column=0, sticky="ew", padx=(7, 0))
         self.tree.tag_configure("lower_quality", foreground="#DC2626")
         self.tree.bind("<Double-1>", lambda e: self.open_location())
 
+        destination = ttk.Frame(hint, style="RibbonGroup.TFrame", padding=(8, 6))
+        destination.grid(row=4, column=0, sticky="ew", pady=(7, 0))
+        destination.columnconfigure(1, weight=1)
+        ttk.Label(destination, text=tr("Folder koncertów"), style="RibbonGroupTitle.TLabel").grid(row=0, column=0, padx=(0, 8))
+        ttk.Entry(destination, textvariable=self.concert_destination, style="App.TEntry",
+                  state="readonly").grid(row=0, column=1, sticky="ew")
+        GlassButton(destination, text=tr("Wybierz"), command=self.choose_concert_destination).grid(row=0, column=2, padx=6)
+        self.move_live_btn = GlassButton(destination, text="→ " + tr("Przenieś koncertowe"),
+                                        command=self.move_concerts, width=23)
+        self.move_live_btn.grid(row=0, column=3)
         statusbar = ttk.Frame(self.root, style="StatusBar.TFrame", padding=(12, 6))
         statusbar.grid(row=4, column=0, sticky="ew")
         statusbar.grid_columnconfigure(0, weight=1)
@@ -944,6 +987,15 @@ class App:
         self.style.configure("Danger.TButton", background=p["surface"], foreground="#DC2626",
                              padding=(10, 8), borderwidth=1, bordercolor=p["border"])
         self.style.map("Danger.TButton", background=[("active", p["border"])])
+        self.style.configure("Filter.TButton", background=p["surface"], foreground=p["text"], padding=(6, 5))
+        self.style.configure("ActiveFilter.TButton", background=p["accent"], foreground="#10243A" if self.theme_name == "dark" else "#FFFFFF", padding=(6, 5))
+        self.style.map("Filter.TButton", background=[("active", p["selected"])])
+        self.style.map("ActiveFilter.TButton", background=[("active", p["accent_hover"])])
+        self.style.map("App.TEntry", fieldbackground=[("readonly", p["tree"])])
+        self.tree.tag_configure("live", foreground="#0E8265" if self.theme_name == "light" else "#68E7C3")
+        self.tree.tag_configure("review", foreground="#9B5800" if self.theme_name == "light" else "#FFCC80")
+        self.tree.tag_configure("lower_quality", foreground="#B91C1C" if self.theme_name == "light" else "#FDA4AF")
+        self.update_filter_labels()
         install_glass_styles(self, p)
         self.theme_btn.configure(text=("☀️  " + tr("Tryb jasny")) if self.theme_name == "dark" else ("🌙  " + tr("Tryb ciemny")))
 
@@ -1056,7 +1108,14 @@ class App:
              "analizę audio plików, których ścieżka, rozmiar i czas modyfikacji nie uległy zmianie. "
              "Pliki nowe lub zmienione są analizowane ponownie. Starsze raporty bez danych "
              "odcisków służą do odtworzenia informacji, ale nie przyspieszają analizy."),
-            ("8. Zatrzymywanie i ustawienia",
+            ("8. Nagrania koncertowe (LIVE)",
+             "Znajdź koncertowe przeszukuje nazwy i tagi MP3, bez ponownego liczenia odcisków audio. "
+             "Koncertowe to nagrania z wyraźnym oznaczeniem LIVE; Do weryfikacji zawiera niejednoznaczne opisy. "
+             "Sprawdź LIVE z audio używa AcoustID do porównania rozpoznanego nagrania z tytułem i wykonawcą w ID3; "
+             "wymaga internetu i klucza API. Brak wyniku nie oznacza, że utwór nie jest koncertowy. "
+             "Nie wykrywamy publiczności na podstawie dźwięku. Po odsłuchu zaznacz pliki i wybierz folder koncertów, "
+             "a następnie potwierdź przenoszenie. Nie nadpisujemy istniejących plików."),
+            ("9. Zatrzymywanie i ustawienia",
              "„Stop” zatrzymuje bieżące skanowanie i pozostawia dotychczas zebrane wyniki. "
              "Program zapamiętuje ostatnio używany folder oraz wybrany motyw jasny lub ciemny. "
              "Pasek stanu pokazuje postęp i liczbę znalezionych oraz przeskanowanych plików."),
@@ -1094,10 +1153,376 @@ class App:
         GlassButton(frame, text="Zamknij", command=win.destroy, style="Primary.TButton").pack(anchor="e")
 
     def choose(self):
+        if self.is_scanning or self.tag_job_running:
+            return
         path = filedialog.askdirectory(title=tr("Wybierz folder z plikami MP3"), initialdir=self.folder.get() if Path(self.folder.get()).is_dir() else None)
         if path:
             self.folder.set(path)
+            self.reset_concert_destination()
             self.save_settings()
+
+    def reset_concert_destination(self, only_empty=False):
+        if not only_empty or not self.concert_destination.get():
+            folder = self.folder.get().strip()
+            self.concert_destination.set(str(Path(folder) / "Koncertowe") if folder else "")
+
+    def choose_concert_destination(self):
+        if self.is_scanning or self.tag_job_running:
+            return
+        path = filedialog.askdirectory(title=tr("Folder koncertów"),
+                                       initialdir=self.folder.get() or str(Path.home()))
+        if path:
+            self.concert_destination.set(path)
+            self.save_settings()
+
+    def version_text(self, item):
+        state, sources = item_category(item)
+        label = {LIVE: "Koncertowe (opis)", REVIEW: "Możliwe live", OTHER: "Brak oznaczenia"}[state]
+        names = {"title": "Tytuł", "album": "Album", "comment": "Komentarz",
+                 "filename": "Nazwa pliku", "audio": "Odcisk audio"}
+        return tr(label) + (" · " + ", ".join(tr(names[x]) for x in sources) if sources else "")
+
+    def verification_text(self, item):
+        result = item.get("verification") or {}
+        status = result.get("status")
+        if not status:
+            return "—"
+        label = {"match": "Tytuł i wykonawca zgodne", "different": "Różnica — sprawdź",
+                 "missing": "Brak pełnego tagu", "ambiguous": "Niejednoznaczne",
+                 "unknown": "Brak dopasowania", "error": "Błąd weryfikacji"}.get(status, "Niejednoznaczne")
+        detail = " — ".join(str(result.get(key, "")) for key in ("artist", "title") if result.get(key))
+        return tr(label) + (" · " + detail if detail else "")
+
+    def is_suggested(self, item, kind, is_duplicate):
+        if not is_duplicate:
+            return False
+        # Older CSV results may contain approximate matches of live tracks.
+        # Such tracks must not be automatically selected as duplicate copies.
+        if item_category(item)[0] != OTHER:
+            return False
+        # Verify-only scans can uncover live tracks in an old duplicate group;
+        # the worker invalidates approximate suggestions after such a change.
+        return True
+
+    def category_counts(self):
+        counts = {LIVE: 0, REVIEW: 0, OTHER: 0}
+        for item in self.scanned_items:
+            counts[item_category(item)[0]] += 1
+        return counts
+
+    def update_filter_labels(self):
+        counts = self.category_counts()
+        duplicate_count = sum(1 for _, _, _, is_duplicate in self.results if is_duplicate)
+        numbers = {"all": len(self.scanned_items), "duplicates": duplicate_count,
+                   "live": counts[LIVE], "review": counts[REVIEW]}
+        for key, btn in self.filter_buttons.items():
+            btn.configure(text=f"{tr(self.filter_labels[key])}  {numbers[key]}",
+                          style="ActiveFilter.TButton" if key == self.filter_name else "Filter.TButton")
+
+    def matches_filter(self, item, result):
+        state = item_category(item)[0]
+        if self.filter_name == "duplicates":
+            return result is not None
+        if self.filter_name == "live":
+            return state == LIVE
+        if self.filter_name == "review":
+            return state == REVIEW
+        return True
+
+    def insert_result(self, item, result, pending=False):
+        state = item_category(item)[0]
+        if result:
+            kind, score, duplicate = result
+        else:
+            kind = "ANALIZA W TOKU…" if pending and self.scan_mode == "duplicates" else (
+                "BRAK DUPLIKATÓW" if item.get("hash") and not pending and getattr(self, "duplicate_scan_valid", False)
+                else "Nie analizowano audio")
+            score, duplicate = "—", False
+        tags = []
+        if self.is_suggested(item, kind, duplicate):
+            tags.append("lower_quality")
+        if state in (LIVE, REVIEW):
+            tags.append(state)
+        return self.tree.insert("", "end", values=(
+            tr(kind), score, quality_label(item), f'{item.get("size", 0) / 1024 / 1024:.1f} MB',
+            str(item["path"]), tag_summary(item), self.version_text(item), self.verification_text(item)), tags=tags)
+
+    def render_inventory(self, auto_select=False):
+        self.tree.delete(*self.tree.get_children())
+        by_path = {str(item["path"]): (kind, score, duplicate)
+                   for item, kind, score, duplicate in self.results}
+        suggestions = []
+        visible = 0
+        # When scanning, a filter switch shows the already collected results.
+        for item in sorted(self.scanned_items, key=lambda x: str(x["path"]).casefold()):
+            result = by_path.get(str(item["path"]))
+            if self.matches_filter(item, result):
+                iid = self.insert_result(item, result, pending=self.is_scanning)
+                visible += 1
+                if auto_select and result and self.is_suggested(item, result[0], result[2]):
+                    suggestions.append(iid)
+        if suggestions:
+            self.tree.selection_set(suggestions)
+        self._fit_tree_columns()
+        self.update_filter_labels()
+        self.count_label.configure(text=f"{visible} / {len(self.scanned_items)}")
+
+    def set_filter(self, name):
+        self.filter_name = name
+        self.render_inventory()
+
+    def select_concerts(self):
+        if self.is_scanning or self.tag_job_running:
+            return
+        self.set_filter("live")
+        children = self.tree.get_children("")
+        if children:
+            self.tree.selection_set(children)
+            self.tree.focus(children[0])
+        self.status.set(f"Zaznaczono koncertowe: {len(children)}. Niejednoznaczne nagrania nie zostały zaznaczone.")
+
+    def start_concert_scan(self):
+        if self.is_scanning:
+            if self.scan_mode == "concerts":
+                self.stop_scan()
+            return
+        if self.tag_job_running:
+            return
+        folder = self.folder.get().strip()
+        if not folder or not Path(folder).is_dir():
+            messagebox.showwarning(APP_TITLE, tr("Najpierw wybierz prawidłowy folder."))
+            return
+        self.reset_concert_destination(only_empty=True)
+        self.save_settings()
+        prior = {str(Path(item["path"]).resolve()): item for item in self.scanned_items}
+        prior_results = list(self.results)
+        self.prior_duplicate_valid = self.duplicate_scan_valid
+        self.duplicate_scan_valid = False
+        self.inventory_folder = Path(folder).resolve()
+        self.cancel_event.clear()
+        self.is_scanning = True
+        self.scan_mode = "concerts"
+        self.results = []
+        self.scanned_items = []
+        self.set_filter("live")
+        self.concert_btn.configure(text="■ Zatrzymaj")
+        self.progress.configure(maximum=1, value=0)
+        threading.Thread(target=self._concert_worker,
+                         args=(Path(folder), self.concert_destination.get(), prior, prior_results),
+                         daemon=True).start()
+
+    def _concert_worker(self, folder, destination, prior, prior_results):
+        items = []
+        try:
+            files = []
+            for root, dirs, names in os.walk(folder):
+                if self.cancel_event.is_set():
+                    break
+                dirs[:] = [name for name in dirs if not excluded_directory(Path(root) / name, destination)]
+                files.extend(Path(root) / name for name in names if name.lower().endswith(".mp3"))
+            files.sort(key=lambda p: str(p).casefold())
+            self.events.put(("progress_init", len(files)))
+            unchanged = True
+            for index, path in enumerate(files, 1):
+                if self.cancel_event.is_set():
+                    break
+                self.events.put(("file_progress", str(path)))
+                try:
+                    stat = path.stat()
+                    old = prior.get(str(path.resolve()))
+                    if old and (old.get("size"), old.get("mtime_ns")) == (stat.st_size, stat.st_mtime_ns):
+                        item = dict(old)
+                    else:
+                        unchanged = False
+                        item = {"hash": "", "fp": (0, []), "quality": read_mp3_quality(path)}
+                    fresh = read_id3_tags(path)
+                    item.update(path=path, size=stat.st_size, mtime_ns=stat.st_mtime_ns, tags=fresh)
+                    items.append(item)
+                    self.events.put(("file_scanned", item.copy()))
+                except OSError:
+                    unchanged = False
+                self.events.put(("progress", "Wyszukiwanie wersji koncertowych", index, len(files)))
+            # Retain duplicate results only when the file set and its metadata
+            # have not changed. Guard newly recognized LIVE files from suggestions.
+            same = unchanged and len(items) == len(prior) == len(files) and not self.cancel_event.is_set()
+            output = []
+            if same:
+                by_path = {str(Path(item["path"]).resolve()): item for item in items}
+                output = [(by_path[str(Path(old["path"]).resolve())], kind, score, dup)
+                          for old, kind, score, dup in prior_results
+                          if str(Path(old["path"]).resolve()) in by_path]
+                if any(item_category(item)[0] != OTHER for item, kind, score, dup in output):
+                    # An earlier comparison may have joined a live/studio pair.
+                    # Retain only exact decoded-audio group rows in that case.
+                    output = []
+                    same = False
+            self.events.put(("concert_valid", same and self.prior_duplicate_valid))
+            self.events.put(("done", output, items, len(files), len(items), None, self.cancel_event.is_set()))
+        except Exception as exc:
+            self.events.put(("done", [], items, len(items), len(items), str(exc), False))
+
+    def start_verification(self):
+        if self.tag_job_running:
+            if self.tag_mode == "verify":
+                self.tag_cancel.set()
+                self.status.set("Zatrzymywanie weryfikacji…")
+            return
+        if self.is_scanning:
+            return
+        if not self.scanned_items:
+            messagebox.showinfo(APP_TITLE, "Najpierw wybierz folder i kliknij Znajdź koncertowe.")
+            return
+        selected = set(self.selected_paths())
+        if selected:
+            choice = messagebox.askyesnocancel(APP_TITLE,
+                "Sprawdzić tylko zaznaczone pliki?\nTak — zaznaczone. Nie — cała wczytana biblioteka.\nAnuluj — nie rozpoczynaj.")
+            if choice is None:
+                return
+        else:
+            choice = False
+        candidates = [item for item in self.scanned_items
+                      if (not choice or Path(item["path"]) in selected) and Path(item["path"]).is_file()]
+        if not candidates:
+            return
+        fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
+        if not fpcalc:
+            messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc.exe.")
+            return
+        api_key = self.acoustid_api_key.strip()
+        if not api_key:
+            api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
+            if not api_key or not api_key.strip():
+                return
+            self.acoustid_api_key = api_key.strip()
+            self.save_settings()
+        if not messagebox.askyesno(APP_TITLE, f"Porównać nagrania z tagami MP3 ({len(candidates)} plików)?\n"
+                                  "Do AcoustID trafią wyłącznie odciski audio i czasy trwania, nie pliki MP3. "
+                                  "Operacja wymaga internetu i może długo potrwać. Tagi pozostaną bez zmian."):
+            return
+        self.tag_cancel.clear()
+        self.tag_mode, self.tag_job_running = "verify", True
+        self.scan_btn.configure(state="disabled")
+        self.verify_btn.configure(text="■ Zatrzymaj")
+        self.progress.configure(maximum=len(candidates), value=0)
+        threading.Thread(target=self._verify_worker, args=(candidates, api_key.strip(), fpcalc), daemon=True).start()
+
+    def _verify_worker(self, candidates, api_key, fpcalc):
+        checked = found = errors = 0
+        changed = False
+        for item in candidates:
+            if self.tag_cancel.is_set():
+                break
+            try:
+                path = Path(item["path"])
+                stat = path.stat()
+                if (item.get("size"), item.get("mtime_ns")) != (stat.st_size, stat.st_mtime_ns):
+                    changed = True
+                    item.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns, hash="", fp=(0, []),
+                                quality=read_mp3_quality(path))
+                tags = read_id3_tags(path)
+                item["tags"] = tags
+                stdout, _ = run_cancellable([fpcalc, "-length", "0", str(path)], self.tag_cancel, text=True)
+                fields = dict(line.split("=", 1) for line in stdout.splitlines() if "=" in line)
+                duration = float(fields.get("DURATION", 0))
+                fingerprint = fields.get("FINGERPRINT", "")
+                if not fingerprint or duration <= 0:
+                    raise ValueError("Brak fingerprintu")
+                if self.tag_cancel.is_set():
+                    break
+                before = item_category(item)[0]
+                matches = acoustid_lookup(api_key, duration, fingerprint, all_matches=True)
+                verification = assess_lookup(tags, matches)
+                # The recording's MusicBrainz disambiguation can explicitly
+                # identify a live performance even when its title has no marker.
+                if matches and verification["status"] not in ("unknown", "ambiguous"):
+                    top = max(score for score, _ in matches)
+                    ids = {r.get("id") for score, r in matches if score >= max(.85, top - .03)}
+                    if len(ids) == 1 and None not in ids and not self.tag_cancel.is_set():
+                        try:
+                            recording = musicbrainz_recording(next(iter(ids)))
+                        except Exception:
+                            recording = {}
+                        description = str(recording.get("disambiguation", ""))
+                        if classify(Path("track.mp3"), {"TIT2": "(" + description + ")"})[0] == LIVE or description.casefold().startswith(("live,", "live at ", "live in ", "live recording")):
+                            verification["live"] = LIVE
+                if self.tag_cancel.is_set():
+                    break
+                item["verification"] = verification
+                if item_category(item)[0] != before:
+                    changed = True
+                found += verification["status"] not in ("unknown", "ambiguous")
+                self.tag_cancel.wait(.4)
+            except InterruptedError:
+                break
+            except Exception:
+                item["verification"] = {"status": "error"}
+                errors += 1
+            checked += 1
+            self.events.put(("verify_progress", checked, len(candidates), found))
+        self.events.put(("verify_done", checked, found, errors, changed))
+
+    def move_concerts(self):
+        if self.is_scanning or self.tag_job_running:
+            return
+        chosen = set(self.selected_paths())
+        by_path = {Path(item["path"]): item for item in self.scanned_items}
+        paths = [path for path in chosen if path in by_path and item_category(by_path[path])[0] != OTHER]
+        if not paths or len(paths) != len(chosen):
+            messagebox.showwarning(APP_TITLE, "Zaznacz wyłącznie nagrania z oznaczeniem koncertowym lub „Do weryfikacji”.")
+            return
+        destination = self.concert_destination.get().strip()
+        if not destination:
+            messagebox.showwarning(APP_TITLE, "Wybierz folder koncertów.")
+            return
+        review = sum(item_category(by_path[path])[0] == REVIEW for path in paths)
+        if not messagebox.askyesno(APP_TITLE,
+            f"Przenieść {len(paths)} zaznaczonych MP3 do:\n{destination}\n\n"
+            f"W tym {review} nagrań do weryfikacji. Sprawdź je przed potwierdzeniem. "
+            "Pliki o tej samej nazwie nie zostaną nadpisane."):
+            return
+        self.move_paths(paths, lambda _: Path(destination))
+
+    def move_paths(self, paths, destination_for):
+        by_path = {Path(item["path"]): item for item in self.scanned_items}
+        tasks = [(path, destination_for(path), by_path.get(path)) for path in paths]
+        self.stop_playback()
+        self.tag_job_running, self.tag_mode = True, "move"
+        self.progress.configure(maximum=len(tasks), value=0)
+        self.scan_btn.configure(state="disabled")
+        threading.Thread(target=self._move_worker, args=(tasks,), daemon=True).start()
+
+    def _move_worker(self, tasks):
+        moved, errors = [], []
+        for index, (path, dest, item) in enumerate(tasks, 1):
+            try:
+                stat = path.stat()
+                if item and item.get("mtime_ns") and (stat.st_size, stat.st_mtime_ns) != (item.get("size"), item.get("mtime_ns")):
+                    raise ValueError("Plik zmienił się od skanowania. Wymaga ponownej analizy.")
+                new_path = safe_move(path, dest)
+                moved.append((path, new_path))
+            except Exception as exc:
+                errors.append(f"{path.name}: {exc}")
+            self.events.put(("move_progress", index, len(tasks), len(moved)))
+        self.events.put(("move_done", moved, errors))
+
+    def finish_move(self, moved, errors):
+        moved_paths = {path for path, _ in moved}
+        self.scanned_items = [item for item in self.scanned_items if Path(item["path"]) not in moved_paths]
+        if any(Path(item["path"]) in moved_paths and not dup for item, _, _, dup in self.results):
+            self.results = []
+            self.duplicate_scan_valid = False
+        else:
+            self.results = [row for row in self.results if Path(row[0]["path"]) not in moved_paths]
+        self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items if item.get("hash") and item.get("fp")}
+        self.tag_job_running = False
+        self.scan_btn.configure(state="normal")
+        self.progress.configure(value=0)
+        self.render_inventory()
+        self.status.set(f"Przeniesiono: {len(moved)} · błędy: {len(errors)}.")
+        if errors:
+            messagebox.showwarning(APP_TITLE, self.status.get() + "\n" + "\n".join(errors[:8]))
+        else:
+            messagebox.showinfo(APP_TITLE, self.status.get())
 
     def start_tag_completion(self, rename=False):
         mode = "rename" if rename else "tags"
@@ -1106,7 +1531,7 @@ class App:
                 self.tag_cancel.set()
                 self.status.set("Zatrzymywanie operacji…")
             return
-        if self.is_scanning:
+        if self.is_scanning or self.tag_job_running:
             return
         candidates = [item for item in self.scanned_items if Path(item["path"]).is_file() and (rename or item.get("fp"))]
         if not candidates:
@@ -1182,6 +1607,9 @@ class App:
                             stage = "zapis ID3"
                             changed = fill_missing_id3_tags(path, metadata, cover, mime)
                 item["tags"] = read_id3_tags(path)
+                item.pop("verification", None)
+                stat = path.stat()
+                item["size"], item["mtime_ns"] = stat.st_size, stat.st_mtime_ns
                 self.events.put(("file_metadata_updated", str(path), tag_summary(item)))
                 if changed:
                     updated += 1
@@ -1199,12 +1627,14 @@ class App:
         if self.is_scanning:
             self.cancel_event.set()
             self.stop_btn.configure(state="disabled")
-            self.scan_btn.configure(state="disabled", text="Zatrzymywanie…")
+            active_btn = self.concert_btn if self.scan_mode == "concerts" else self.scan_btn
+            active_btn.configure(state="disabled", text="Zatrzymywanie…")
             self.status.set("Zatrzymywanie skanowania…")
 
     def start_scan(self):
         if self.is_scanning:
-            self.stop_scan()
+            if self.scan_mode == "duplicates":
+                self.stop_scan()
             return
         if self.tag_job_running:
             return
@@ -1226,6 +1656,11 @@ class App:
         self.save_settings()
         self.cancel_event.clear()
         self.is_scanning = True
+        self.scan_mode = "duplicates"
+        self.duplicate_scan_valid = False
+        self.inventory_folder = Path(folder).resolve()
+        self.reset_concert_destination(only_empty=True)
+        self.filter_name = "all"
         self.scan_btn.configure(state="normal", text="■ Zatrzymaj")
         self.stop_btn.configure(state="normal")
         self.progress.configure(mode="determinate", maximum=1, value=0)
@@ -1234,6 +1669,7 @@ class App:
         self.tree.delete(*self.tree.get_children())
         self.results = []
         self.scanned_items = []
+        self.update_filter_labels()
         self.count_label.configure(text="Analiza w toku…")
         if self.design == "dashboard":
             self.dashboard_status.set("SKANOWANIE")
@@ -1241,20 +1677,20 @@ class App:
         threshold = float(self.threshold.get())
         cached_items = dict(self.cache_items)
         threading.Thread(target=self._scan_worker,
-                         args=(Path(folder), ffmpeg, fpcalc, threshold, cached_items), daemon=True).start()
+                         args=(Path(folder), ffmpeg, fpcalc, threshold, cached_items, self.concert_destination.get()), daemon=True).start()
 
-    def _scan_worker(self, folder, ffmpeg, fpcalc, threshold, cached_items=None):
+    def _scan_worker(self, folder, ffmpeg, fpcalc, threshold, cached_items=None, destination=None):
         cached_items = cached_items or {}
         try:
             files = []
             # Do not descend into folders reserved for duplicate files.
             # Match folder names case-insensitively on every operating system.
-            excluded_folders = {"duplikaty", "duplicate"}
+
             for current_root, dirnames, filenames in os.walk(folder):
                 if self.cancel_event.is_set():
                     break
                 dirnames[:] = [name for name in dirnames
-                               if name.casefold() not in excluded_folders]
+                               if not excluded_directory(Path(current_root) / name, destination)]
                 for filename in filenames:
                     candidate = Path(current_root) / filename
                     if candidate.suffix.lower() == ".mp3":
@@ -1274,6 +1710,10 @@ class App:
                         item = dict(cached)
                         item["path"] = path
                         item["size"] = stat.st_size
+                        fresh_tags = read_id3_tags(path)
+                        if fresh_tags != item.get("tags"):
+                            item.pop("verification", None)
+                        item["tags"] = fresh_tags
                     else:
                         decoded = decode_audio(path, ffmpeg, self.cancel_event)
                         audio_hash = hashlib.sha256(decoded).hexdigest()
@@ -1308,6 +1748,10 @@ class App:
                 for index in indexes[1:]:
                     union(indexes[0], index)
 
+            # For explicitly marked or uncertain concert recordings, only exact
+            # decoded hashes count as duplicate evidence. Do not mix studio and
+            # live variants via transitive approximate matches.
+            guarded_hashes = {item["hash"] for item in items if item_category(item)[0] != OTHER}
             total_pairs = len(items) * (len(items) - 1) // 2
             checked = 0
             pair_scores = {}
@@ -1320,7 +1764,7 @@ class App:
                         break
                     a, b = items[i], items[j]
                     checked += 1
-                    if a["hash"] != b["hash"]:
+                    if a["hash"] != b["hash"] and a["hash"] not in guarded_hashes and b["hash"] not in guarded_hashes:
                         score = fingerprint_similarity(a["fp"], b["fp"])
                         if score >= threshold:
                             union(i, j)
@@ -1375,7 +1819,7 @@ class App:
 
     def _poll(self):
         try:
-            while True:
+            for _ in range(100):
                 msg = self.events.get_nowait()
                 if msg[0] == "status":
                     self.status.set(msg[1])
@@ -1389,49 +1833,59 @@ class App:
                     self.count_label.configure(text=f"{tr('Analiza w toku…')}  |  {short_path}")
                 elif msg[0] == "file_scanned":
                     item = msg[1]
-                    path_text = str(item["path"])
-                    self.tree.insert("", "end", values=(
-                        "ANALIZA W TOKU…", "—", quality_label(item),
-                        f'{item.get("size", 0) / 1024 / 1024:.1f} MB',
-                        path_text, tag_summary(item)))
+                    self.scanned_items.append(item)
+                    if self.matches_filter(item, None):
+                        self.insert_result(item, None, pending=True)
                     self.tree.yview_moveto(1.0)
-                    self.scan_counts.set(
-                        f"Znalezione pliki: {len(self.tree.get_children())}  |  Przeskanowane: {len(self.tree.get_children())}/{max(1, int(self.progress.cget('maximum')))}")
                 elif msg[0] == "progress":
                     _, stage, current, total = msg
                     self.progress.configure(mode="determinate", maximum=max(total, 1), value=current)
-                    self.scan_counts.set(f"Znalezione pliki: {len(self.tree.get_children())}  |  Przeskanowane: {current}/{total}")
+                    self.scan_counts.set(f"Znalezione pliki: {len(self.scanned_items)}  |  Przeskanowane: {current}/{total}")
                     self.status.set(f"{stage}…")
+                    if current % 100 == 0 or current == total:
+                        self.update_filter_labels()
                 elif msg[0] == "compare_init":
                     _, total_pairs, scanned = msg
                     self.progress.configure(mode="determinate", maximum=max(total_pairs, 1), value=0)
-                    self.scan_counts.set(f"Znalezione pliki: 0  |  Przeskanowane: {scanned}/{scanned}")
+                    self.scan_counts.set(f"Znalezione pliki: {len(self.scanned_items)}  |  Przeskanowane: {len(self.scanned_items)}/{scanned}")
                     self.status.set(tr("Porównywanie odcisków audio…"))
                 elif msg[0] == "compare_progress":
                     _, current, total_pairs, scanned = msg
                     self.progress.configure(maximum=max(total_pairs, 1), value=current)
-                    self.scan_counts.set(f"Znalezione pliki: 0  |  Przeskanowane: {scanned}/{scanned}")
+                    self.scan_counts.set(f"Znalezione pliki: {len(self.scanned_items)}  |  Przeskanowane: {len(self.scanned_items)}/{scanned}")
                     self.status.set(f"Porównywanie odcisków: {current}/{total_pairs} par")
                 elif msg[0] == "playback_done":
                     self.play_btn.configure(state="normal", text="▶ " + tr("Odsłuch 15 s"))
                     self.stop_play_btn.configure(state="disabled")
                     self.status.set(msg[1])
                 elif msg[0] == "file_metadata_updated":
-                    _, updated_path, tag_text = msg
-                    for iid in self.tree.get_children():
-                        values = list(self.tree.item(iid, "values"))
-                        if len(values) > 5 and values[4] == updated_path:
-                            values[5] = tag_text
-                            self.tree.item(iid, values=values)
-                            break
+                    pass  # Inventory is refreshed in one pass after the job.
                 elif msg[0] == "file_renamed":
-                    _, old_path, new_path = msg
-                    for iid in self.tree.get_children():
-                        values = list(self.tree.item(iid, "values"))
-                        if len(values) > 4 and values[4] == old_path:
-                            values[4] = new_path
-                            self.tree.item(iid, values=values)
-                    self.status.set(f"Zmieniono nazwę pliku: {Path(new_path).name}")
+                    self.status.set(f"Zmieniono nazwę pliku: {Path(msg[2]).name}")
+                elif msg[0] == "verify_progress":
+                    _, current, total, found = msg
+                    self.progress.configure(maximum=max(total, 1), value=current)
+                    self.status.set(f"Weryfikacja LIVE: {current}/{total} · rozpoznano {found}")
+                elif msg[0] == "concert_valid":
+                    self.duplicate_scan_valid = msg[1]
+                elif msg[0] == "move_progress":
+                    _, current, total, moved_count = msg
+                    self.progress.configure(maximum=total, value=current)
+                    self.status.set(f"Przenoszenie: {current}/{total} · przeniesiono {moved_count}")
+                elif msg[0] == "move_done":
+                    self.finish_move(msg[1], msg[2])
+                elif msg[0] == "verify_done":
+                    _, checked, found, errors, changed = msg
+                    if changed:
+                        self.results = []
+                        self.duplicate_scan_valid = False
+                    self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items if item.get("hash") and item.get("fp")}
+                    self.tag_job_running = False
+                    self.verify_btn.configure(state="normal", text="✓ " + tr("Sprawdź LIVE z audio"))
+                    self.scan_btn.configure(state="normal")
+                    self.progress.configure(value=0)
+                    self.render_inventory()
+                    self.status.set(f"Weryfikacja LIVE: sprawdzono {checked}, dopasowania {found}, błędy {errors}.")
                 elif msg[0] == "tags_progress":
                     _, current, total, updated = msg
                     self.progress.configure(maximum=max(total, 1), value=current)
@@ -1439,9 +1893,14 @@ class App:
                 elif msg[0] == "tags_done":
                     _, updated, unmatched, errors, total, error_details = msg
                     self.tag_job_running = False
+                    if any(item_category(item)[0] != OTHER for item, _, _, _ in self.results):
+                        self.results = []
+                        self.duplicate_scan_valid = False
+                    self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items if item.get("hash") and item.get("fp")}
+                    self.render_inventory()
                     cancelled = self.tag_cancel.is_set()
-                    self.tag_btn.configure(state="normal", text="◎ Uzupełnij tagi z internetu")
-                    self.rename_btn.configure(state="normal", text="✎ Zmień nazwę z tagu")
+                    self.tag_btn.configure(state="normal", text="◎ " + tr("Uzupełnij tagi z internetu"))
+                    self.rename_btn.configure(state="normal", text="✎ " + tr("Zmień nazwę z tagu"))
                     self.scan_btn.configure(state="normal")
                     self.progress.configure(value=0)
                     self.status.set(f"{'Zatrzymano' if cancelled else 'Zakończono'}: {updated} zmienionych plików.")
@@ -1471,49 +1930,35 @@ class App:
                     self.scan_btn.configure(state="normal")
                     self.stop_btn.configure(state="disabled")
                     self.is_scanning = False
-                    self.scan_btn.configure(text=tr("▶  Skanuj"))
+                    concert_only = self.scan_mode == "concerts"
+                    self.scan_mode = None
+                    self.scan_btn.configure(text="▶ " + tr("Skanuj"))
+                    self.concert_btn.configure(state="normal", text="♫ " + tr("Znajdź koncertowe"))
                     if error:
                         self.count_label.configure(text=tr("Błąd analizy"))
                         self.scan_counts.set("Znalezione pliki: 0  |  Przeskanowane: 0/0")
                         self.status.set(tr("Wystąpił błąd podczas analizy."))
+                        self.render_inventory()
                         messagebox.showerror(APP_TITLE, error)
                         continue
+                    if not concert_only:
+                        self.duplicate_scan_valid = not cancelled
                     self.results = rows
                     self.scanned_items = inventory
                     self.cache_items = {str(Path(item["path"]).resolve()): item for item in inventory
                                         if item.get("hash") and item.get("fp")}
-                    # Show every scanned MP3, including files without any duplicate.
-                    result_by_path = {}
-                    for result_item, kind, score, lower_quality in rows:
-                        result_by_path[str(result_item["path"])] = (kind, score, lower_quality)
-                    self.tree.delete(*self.tree.get_children())
-                    for item in sorted(inventory, key=lambda x: str(x["path"]).casefold()):
-                        path_text = str(item["path"])
-                        result = result_by_path.get(path_text)
-                        if result:
-                            kind, score, lower_quality = result
-                        else:
-                            kind, score, lower_quality = "BRAK DUPLIKATÓW", "—", False
-                        self.tree.insert("", "end", values=(kind, score, quality_label(item),
-                            f'{item["size"] / 1024 / 1024:.1f} MB', path_text, tag_summary(item)),
-                            tags=("lower_quality",) if lower_quality else ())
-                    auto_select = [iid for iid in self.tree.get_children()
-                                   if "lower_quality" in self.tree.item(iid, "tags")]
-                    if auto_select:
-                        self.tree.selection_set(auto_select)
-                    selected_files = len({self.tree.item(iid, "values")[4] for iid in auto_select})
-                    duplicate_files = len(result_by_path)
-                    self._fit_tree_columns()
-                    self.count_label.configure(text=f"{len(inventory)} plików · {duplicate_files} w grupach duplikatów · zaznaczono {selected_files}")
+                    self.render_inventory(auto_select=not concert_only)
                     if self.design == "dashboard":
                         self.dashboard_status.set("ZATRZYMANO" if cancelled else "ZAKOŃCZONO")
                         self.dashboard_results.set(str(len(inventory)))
                     found_files = len(inventory)
                     self.scan_counts.set(f"Znalezione pliki: {found_files}  |  Przeskanowane: {ok}/{total}")
                     self.status.set(tr("Skanowanie zatrzymane. Wyświetlono dotychczasowe wyniki.") if cancelled else tr("Zakończono. Sprawdź wyniki przed przenoszeniem."))
-                    if not result_by_path and not cancelled:
+                    if concert_only:
+                        self.status.set(f"Koncertowe: {self.category_counts()[LIVE]} · Do weryfikacji: {self.category_counts()[REVIEW]}. Sprawdź wyniki przed przeniesieniem.")
+                    if not rows and not cancelled and not concert_only:
                         self.status.set(tr("Zakończono. Nie znaleziono dopasowań."))
-                    if not cancelled and total > 0:
+                    if not cancelled and total > 0 and not concert_only:
                         if messagebox.askyesno(APP_TITLE,
                             f"Skanowanie zakończone. Przeskanowano {ok} plików MP3.\\n\\nCzy wygenerować plik CSV z nazwą, lokalizacją, tagami MP3 i bitrate?"):
                             self.export_csv()
@@ -1534,10 +1979,10 @@ class App:
             font = tkfont.nametofont("TkDefaultFont")
             limits = {"kind": (150, 320), "similarity": (72, 110),
                       "quality": (100, 150), "size": (70, 105),
-                      "path": (180, 620), "tags": (160, 520)}
+                      "path": (180, 620), "tags": (160, 520), "version": (138, 220), "verification": (140, 230)}
             headings = {"kind": "RODZAJ DOPASOWANIA", "similarity": "ZGODNOŚĆ",
                         "quality": "JAKOŚĆ MP3", "size": "ROZMIAR",
-                        "path": "LOKALIZACJA PLIKU", "tags": "TAG MP3"}
+                        "path": "LOKALIZACJA PLIKU", "tags": "TAG MP3", "version": "WERSJA / ŹRÓDŁO", "verification": "TAG ↔ AUDIO"}
             children = self.tree.get_children("")
             for index, column in enumerate(self.tree["columns"]):
                 low, high = limits[column]
@@ -1552,6 +1997,9 @@ class App:
 
     def select_suggested_duplicates(self):
         """Select only duplicate copies; canonical originals are never selected."""
+        if self.is_scanning or self.tag_job_running:
+            return
+        self.set_filter("duplicates")
         items = [iid for iid in self.tree.get_children("")
                  if "lower_quality" in self.tree.item(iid, "tags")]
         self.tree.selection_remove(self.tree.selection())
@@ -1676,34 +2124,22 @@ class App:
             messagebox.showerror(APP_TITLE, str(exc))
 
     def move_selected(self):
+        if self.is_scanning or self.tag_job_running:
+            return
         paths = self.selected_paths()
         if not paths:
             messagebox.showinfo(APP_TITLE, tr("Zaznacz pliki na liście."))
             return
-        if not messagebox.askyesno(APP_TITLE, f"Przenieść {len(paths)} zaznaczonych plików do podfolderu „Duplikaty”?"):
+        selected = set(paths)
+        live_count = sum(Path(item["path"]) in selected and item_category(item)[0] != OTHER for item in self.scanned_items)
+        extra = f"\nUwaga: {live_count} plików ma oznaczenie LIVE lub wymaga weryfikacji." if live_count else ""
+        if not messagebox.askyesno(APP_TITLE, f"Przenieść {len(paths)} zaznaczonych plików do podfolderu „Duplikaty”?" + extra):
             return
-        moved = 0
-        for path in paths:
-            if not path.exists():
-                continue
-            dest_dir = path.parent / "Duplikaty"
-            dest_dir.mkdir(exist_ok=True)
-            dest = dest_dir / path.name
-            n = 1
-            while dest.exists():
-                dest = dest_dir / f"{path.stem}_{n}{path.suffix}"
-                n += 1
-            try:
-                shutil.move(str(path), str(dest))
-                moved += 1
-            except Exception as exc:
-                messagebox.showwarning(APP_TITLE, f"Nie udało się przenieść {path}: {exc}")
-        messagebox.showinfo(APP_TITLE, f"Przeniesiono plików: {moved}.")
-        self.status.set(f"Przeniesiono plików: {moved}.")
+        self.move_paths(paths, lambda path: path.parent / "Duplikaty")
 
     def import_csv(self):
-        if self.is_scanning:
-            messagebox.showinfo(APP_TITLE, "Zatrzymaj skanowanie przed wczytaniem bazy CSV.")
+        if self.is_scanning or self.tag_job_running:
+            messagebox.showinfo(APP_TITLE, "Zatrzymaj bieżącą operację przed wczytaniem bazy CSV.")
             return
         source = filedialog.askopenfilename(
             title="Wczytaj bazę skanowania CSV",
@@ -1756,10 +2192,24 @@ class App:
                     except (ValueError, TypeError):
                         size, mtime_ns, bitrate, sample_rate, duration = 0, 0, 0, 0, 0.0
                         audio_hash, fingerprint = "", []
+                    if not isinstance(tags, dict):
+                        tags = {}
+                    # Older CSVs lack concert comments; refresh from disk when possible.
+                    if not row.get("_tags_json") and path.is_file():
+                        fresh_tags = read_id3_tags(path)
+                        if fresh_tags:
+                            tags = fresh_tags
                     item = {"path": path, "size": size, "mtime_ns": mtime_ns,
                             "hash": audio_hash, "fp": (duration, fingerprint),
                             "tags": tags, "quality": {"bitrate": bitrate,
                             "sample_rate": sample_rate, "length": duration}}
+                    try:
+                        verification = json.loads(row.get("_verification_json") or "{}")
+                        actual = path.stat()
+                        if isinstance(verification, dict) and (actual.st_size, actual.st_mtime_ns) == (size, mtime_ns):
+                            item["verification"] = verification
+                    except (ValueError, TypeError, OSError):
+                        pass
                     imported.append(item)
                     if audio_hash and fingerprint and size and mtime_ns:
                         reusable[str(path.resolve())] = item
@@ -1776,34 +2226,25 @@ class App:
         self.cache_items = reusable
         self.scanned_items = imported
         self.results = imported_results
-        self.tree.delete(*self.tree.get_children())
-        imported_result_by_path = {}
-        for item, kind, score, lower_quality in self.results:
-            imported_result_by_path[str(item["path"])] = (kind, score, lower_quality)
-        for item in sorted(imported, key=lambda x: str(x["path"]).casefold()):
-            path = Path(item["path"])
-            result = imported_result_by_path.get(str(path))
-            if result:
-                kind, score, lower_quality = result
-            else:
-                kind, score, lower_quality = "BRAK DUPLIKATÓW", "—", False
-            self.tree.insert("", "end", values=(kind, score, quality_label(item),
-                f'{item.get("size", 0) / 1024 / 1024:.1f} MB', str(path), tag_summary(item)),
-                tags=("lower_quality",) if lower_quality else ())
-        imported_duplicates = [iid for iid in self.tree.get_children("")
-                               if "lower_quality" in self.tree.item(iid, "tags")]
-        if imported_duplicates:
-            self.tree.selection_set(imported_duplicates)
+        if any(item_category(item)[0] != OTHER for item in imported):
+            # Legacy reports have no per-group provenance. Keep exact matches,
+            # but re-evaluate approximate groups before suggesting deletions/moves.
+            self.results = [row for row in imported_results if "identyczna zawartość audio" in row[1].casefold()]
+        self.duplicate_scan_valid = bool(reusable) and len(self.results) == len(imported_results)
+        self.filter_name = "all"
+        self.render_inventory(auto_select=True)
         if imported:
             try:
                 common_folder = Path(os.path.commonpath([str(Path(item["path"]).resolve().parent) for item in imported]))
                 if common_folder.is_dir():
                     self.folder.set(str(common_folder))
+                    self.inventory_folder = common_folder
+                    self.reset_concert_destination()
                     self.save_settings()
             except (ValueError, OSError):
                 pass
         self._fit_tree_columns()
-        self.count_label.configure(text=f"Wczytano bazę: {len(imported)} plików · w grupach duplikatów: {len(imported_result_by_path)}")
+        self.update_filter_labels()
         valid_paths = sum(1 for item in imported if item["path"].is_file())
         self.scan_counts.set(f"Baza CSV: {len(imported)}  |  Pliki dostępne: {valid_paths}")
         old_format = len(reusable) == 0
@@ -1819,6 +2260,8 @@ class App:
                 f"Wczytano {len(imported)} plików.\\nDane audio można ponownie wykorzystać dla {len(reusable)} plików, jeśli ich rozmiar i data modyfikacji się nie zmieniły.")
 
     def export_csv(self):
+        if self.is_scanning or self.tag_job_running:
+            return
         if not self.scanned_items:
             messagebox.showinfo(APP_TITLE, tr("Brak zeskanowanych plików MP3 do eksportu."))
             return
@@ -1835,7 +2278,7 @@ class App:
         }
         duplicate_types = {}
         for item, kind, score, is_duplicate in self.results:
-            if not is_duplicate:
+            if not self.is_suggested(item, kind, is_duplicate):
                 continue
             key = str(item["path"])
             value = "TAK — identyczny" if "identyczna zawartość audio" in kind.lower() else "TAK — podobny"
@@ -1845,7 +2288,8 @@ class App:
             writer = csv.writer(f, delimiter=";")
             writer.writerow([tr("Nazwa"), tr("Lokalizacja"), tr("Tagi MP3"), tr("Bitrate (kb/s)"),
                              tr("Duplikat"), "_path", "_size_bytes", "_mtime_ns", "_audio_hash",
-                             "_duration", "_fingerprint", "_bitrate", "_sample_rate", "_tags_json"])
+                             "_duration", "_fingerprint", "_bitrate", "_sample_rate", "_tags_json",
+                             tr("Koncertowe"), tr("TAG ↔ AUDIO"), "_verification_json"])
             for item in sorted(self.scanned_items, key=lambda x: str(x["path"]).casefold()):
                 path = Path(item["path"])
                 size = item.get("size", 0)
@@ -1862,7 +2306,8 @@ class App:
                     duplicate_types.get(str(path), "Nie"), str(path), size, mtime_ns,
                     item.get("hash", ""), fp[0] if fp else 0,
                     ",".join(str(v) for v in (fp[1] if fp and len(fp) > 1 else [])),
-                    bitrate, quality.get("sample_rate", 0), json.dumps(tags, ensure_ascii=False)])
+                    bitrate, quality.get("sample_rate", 0), json.dumps(tags, ensure_ascii=False),
+                    self.version_text(item), self.verification_text(item), json.dumps(item.get("verification", {}), ensure_ascii=False)])
         messagebox.showinfo(APP_TITLE,
             f"Zapisano bazę CSV. Liczba plików: {len(self.scanned_items)}. Plik zawiera też dane do pominięcia ponownej analizy niezmienionych nagrań.")
 
