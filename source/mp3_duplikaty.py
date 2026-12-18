@@ -16,6 +16,8 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 from concerts import LIVE, REVIEW, OTHER, item_category, classify, excluded_directory, safe_move, assess_lookup
+from artist_clean import plan_clean, execute_clean
+from tag_matching import compare_tags, tag_identity
 
 try:
     import winsound
@@ -110,6 +112,36 @@ TRANSLATIONS = {
     "BRAK DUPLIKATÓW": "NO DUPLICATES", "ANALIZA W TOKU…": "ANALYSIS IN PROGRESS…",
     "Tytuł": "Title", "Album": "Album", "Komentarz": "Comment", "Nazwa pliku": "File name",
     "Odcisk audio": "Audio fingerprint",
+    "Grupuj": "Group",
+    "Grupuj — przygotowywanie listy plików…": "Group — preparing file list…",
+    "Grupuj — odczyt tagów: {n}/{total}": "Group — reading tags: {n}/{total}",
+    "Grupuj — przenoszenie: {n}/{total} · przeniesiono {count}": "Group — moving: {n}/{total} · moved {count}",
+    "Zatrzymywanie porządkowania…": "Stopping cleanup…",
+    "Błąd porządkowania.": "Cleanup error.",
+    "Anulowano porządkowanie. Nie przeniesiono plików.": "Cleanup cancelled. No files moved.",
+    "Pliki do przeniesienia: {moves}\nFoldery: {folders} (nowe: {new})\n"
+    "Już uporządkowane: {already}\nBrak wykonawcy: {missing}\n"
+    "Niejednoznaczny folder: {ambiguous}\nBłędy odczytu: {errors}":
+    "Files to move: {moves}\nFolders: {folders} (new: {new})\n"
+    "Already organized: {already}\nMissing artist: {missing}\n"
+    "Ambiguous destination: {ambiguous}\nRead errors: {errors}",
+    "Brak plików do przeniesienia.": "No files to move.",
+    "Przenieść pliki według wykonawcy z tagu MP3? Istniejące pliki nie zostaną nadpisane.":
+    "Move files by the artist in their MP3 tag? Existing files will not be overwritten.",
+    "Przeniesiono: {moved}/{total} · błędy: {errors}.": "Moved: {moved}/{total} · errors: {errors}.",
+    "Porządkowanie zatrzymane.": "Cleanup stopped.",
+    "Raport przeniesień:": "Move report:",
+    "Nie udało się zapisać raportu.": "Could not save report.",
+    "PORÓWNANIE TAGÓW": "TAG COMPARISON",
+    "Tagi zgodne": "Tags match",
+    "Tagi różne — sprawdź": "Different tags — review",
+    "Brak pełnych tagów": "Incomplete tags",
+    "Wersja LIVE — sprawdź": "LIVE version — review",
+    "Pośrednia zgodność audio — sprawdź": "Indirect audio match — review",
+    "Tagi nieporównane": "Tags not compared",
+    "DO WERYFIKACJI — podobny odcisk audio": "REVIEW — similar audio fingerprint",
+    "Porównywanie tagów MP3…": "Comparing MP3 tags…",
+    "Porównywanie tagów MP3: {current}/{total}": "Comparing MP3 tags: {current}/{total}",
 }
 
 
@@ -523,7 +555,7 @@ class GlassButton(ttk.Button):
                                   "→": "GlassTileGold", "↑": "GlassTileBlue",
                                   "↓": "GlassTileBlue"}.get(self._icon, "GlassTile")
             kw["text"] = self._format(label)
-            kw["width"] = 19
+            kw["width"] = 17
         kw["style"] = self._glass_prefix + ".TButton"
         super().__init__(master, **kw)
 
@@ -533,7 +565,7 @@ class GlassButton(ttk.Button):
         parts = label.split(" ", 1)
         if len(parts) == 2 and parts[0] in ("◎", "✎", "▶", "▣", "↑", "↓", "☑", "→", "■", "♫", "✓"):
             import textwrap
-            return parts[0] + "\n" + "\n".join(textwrap.wrap(parts[1].strip(), 19))
+            return parts[0] + "\n" + "\n".join(textwrap.wrap(parts[1].strip(), 17))
         return label
 
     def configure(self, cnf=None, **kw):
@@ -563,71 +595,41 @@ class GlassButton(ttk.Button):
 
 
 def install_glass_styles(app, palette):
+    """Native raised surfaces: solid color, no tiled gradients or striping."""
     style = app.style
     dark = app.theme_name == "dark"
-    # Nine-slice images preserve rounded corners as buttons resize.
+    neutral = ("#293F55", "#39546C", "#1A2C40", "#6F91AE", "#F8FCFF") if dark else (
+        "#E3EDF7", "#D1E2F2", "#B6CEE1", "#FFFFFF", "#163149")
     colors = {
-        "blue": ("#3B93CF", "#16557E", "#0A304D", "#9CE0FF"),
-        "teal": ("#2A9F91", "#155B54", "#103D3A", "#94F3DC"),
-        "gold": ("#AD7834", "#694313", "#452B0B", "#FFE2A3"),
-        "violet": ("#9975CF", "#5A3B89", "#382254", "#D7C2FF"),
-        "normal": ("#607F9B", "#263F59", "#12283D", "#9CBBD3") if dark else ("#FFFFFF", "#BBD9EE", "#779AB7", "#A3C5DF"),
-        "hover": ("#80C5E5", "#34698C", "#18394C", "#A3EFFF"),
-        "pressed": ("#4B8CB0", "#24516F", "#102D45", "#9EEAFF"),
-        "busy": ("#B95E63", "#732B3A", "#421824", "#F59B9B"),
-        "done": ("#458E76", "#235846", "#123B2C", "#85DFB9"),
-        "disabled": ("#788797", "#526171", "#394857", "#8494A4") if dark else ("#E5EAF0", "#C9D3DE", "#AAB7C5", "#B8C6D3"),
+        "normal": neutral,
+        "blue": ("#245A87", "#326C99", "#194260", "#8BC3E8", "#FFFFFF"),
+        "teal": ("#23675F", "#2B786D", "#174A44", "#9CE0D5", "#FFFFFF"),
+        "gold": ("#805215", "#94631F", "#5C390A", "#E6BD78", "#FFFFFF"),
+        "violet": ("#65478D", "#7556A0", "#473167", "#C8B2EB", "#FFFFFF"),
+        "busy": ("#943A48", "#A74C59", "#692631", "#F1A2AB", "#FFFFFF"),
+        "done": ("#26664D", "#307D5F", "#194C39", "#9BDCC1", "#FFFFFF"),
     }
-    def rgb(h):
-        return tuple(int(h[i:i+2], 16) for i in (1, 3, 5))
-    def blend(a, b, t):
-        return "#%02x%02x%02x" % tuple(round(x+(y-x)*t) for x,y in zip(rgb(a),rgb(b)))
     surfaces = (("Glass", "normal"), ("GlassBusy", "busy"), ("GlassDone", "done"),
                 ("GlassTile", "normal"), ("GlassTileBusy", "busy"), ("GlassTileDone", "done"),
                 ("GlassTileBlue", "blue"), ("GlassTileTeal", "teal"),
                 ("GlassTileGold", "gold"), ("GlassTileViolet", "violet"))
-    if not hasattr(app, "_glass_images"):
-        app._glass_images = {k: tk.PhotoImage(master=app.root, width=28, height=28) for k in colors}
-        for prefix, normal in surfaces:
-            element = prefix + ".surface"
-            images = app._glass_images
-            style.element_create(element, "image", images[normal],
-                                 ("disabled", images["disabled"]),
-                                 ("pressed", images["pressed"] if normal not in ("busy", "done") else images[normal]),
-                                 ("active", images["hover"] if normal not in ("busy", "done") else images[normal]),
-                                 border=(9, 9, 9, 9), sticky="nsew")
-            style.layout(prefix + ".TButton", [(element, {"sticky": "nsew", "children": [
-                ("Button.focus", {"sticky": "nsew", "children": [
-                    ("Button.padding", {"sticky": "nsew", "children": [
-                        ("Button.label", {"sticky": "nsew"})]})]})]})])
-    for key, (top, bottom, shadow, edge) in colors.items():
-        img = app._glass_images[key]
-        img.blank()
-        inset = 3 if key == "pressed" else 0
-        face_bottom = 24 if key == "pressed" else 21
-        for y in range(28):
-            for x in range(28):
-                # Rounded silhouette, bevel, and a darker extruded base.
-                cx = min(max(x, 6), 21)
-                cy = min(max(y, 6 + inset), 21)
-                if (x-cx)**2 + (y-cy)**2 > 36 or y < inset:
-                    continue
-                if y > face_bottom:
-                    c = shadow
-                elif x in (0, 27) or y == inset:
-                    c = edge
-                elif y == inset + 1:
-                    c = blend(top, "#FFFFFF", .45)
-                else:
-                    c = blend(top, bottom, min(1, (y-inset)/max(1, face_bottom-inset)))
-                img.put(c, (x, y))
-    for prefix, normal in surfaces:
+    disabled_bg, disabled_fg = ("#3B4652", "#BDC7D2") if dark else ("#E5E8ED", "#697583")
+    native_layout = style.layout("TButton")
+    for prefix, color in surfaces:
         tile = prefix.startswith("GlassTile")
-        fg = "#F2FAFF" if dark or normal != "normal" else "#17324D"
-        style.configure(prefix+".TButton", foreground=fg, font=("Segoe UI", 9, "bold"),
-                        padding=(7, 9 if tile else 6), anchor="center", justify="center")
-        style.map(prefix+".TButton", foreground=[("disabled", palette["muted"]),
-                  ("active", "#F2FAFF")])
+        base, hover, pressed, highlight, fg = colors[color]
+        name = prefix + ".TButton"
+        style.layout(name, native_layout)
+        style.configure(name, background=base, foreground=fg, bordercolor=pressed,
+                        lightcolor=highlight, darkcolor=pressed, relief="raised", borderwidth=2,
+                        font=("Segoe UI", 10, "bold"), padding=(7, 7 if tile else 5),
+                        anchor="center", justify="center")
+        style.map(name,
+                  background=[("disabled", disabled_bg), ("pressed", pressed), ("active", hover)],
+                  foreground=[("disabled", disabled_fg), ("pressed", fg), ("active", fg)],
+                  relief=[("pressed", "sunken"), ("!pressed", "raised")],
+                  lightcolor=[("pressed", pressed), ("!pressed", highlight)],
+                  darkcolor=[("pressed", highlight), ("!pressed", pressed)])
 
 
 class App:
@@ -784,6 +786,9 @@ class App:
         self.folder_entry.bind("<Return>", lambda _: self.reset_concert_destination())
         GlassButton(folder_row, text="…", width=4, command=self.choose,
                    style="RibbonSmall.TButton").pack(side="left", padx=(5, 0))
+        self.clean_btn = GlassButton(folder_row, text=tr("Grupuj"), width=11, command=self.start_clean,
+                                     style="RibbonSmall.TButton")
+        self.clean_btn.pack(side="left", padx=(6, 0))
 
         scan = ttk.Frame(ribbon, style="RibbonGroup.TFrame", padding=(7, 2))
         scan.grid(row=0, column=1, columnspan=4, sticky="ew")
@@ -845,12 +850,12 @@ class App:
         table_wrap.grid(row=2, column=0, sticky="nsew")
         table_wrap.grid_rowconfigure(0, weight=1)
         table_wrap.grid_columnconfigure(0, weight=1)
-        cols = ("kind", "similarity", "quality", "size", "path", "tags", "version", "verification")
+        cols = ("kind", "similarity", "quality", "size", "path", "tags", "tag_comparison", "version", "verification")
         self.tree = ttk.Treeview(table_wrap, columns=cols, show="headings", selectmode="extended")
         for c, title, width in [("kind", "RODZAJ DOPASOWANIA", 260), ("similarity", "ZGODNOŚĆ", 95),
                                 ("quality", "JAKOŚĆ MP3", 115), ("size", "ROZMIAR", 90),
                                 ("path", "LOKALIZACJA PLIKU", 360),
-                                ("tags", "TAG MP3", 220), ("version", "WERSJA / ŹRÓDŁO", 170),
+                                ("tags", "TAG MP3", 220), ("tag_comparison", "PORÓWNANIE TAGÓW", 185), ("version", "WERSJA / ŹRÓDŁO", 170),
                                 ("verification", "TAG ↔ AUDIO", 180)]:
             self.tree.heading(c, text=tr(title))
             self.tree.column(c, width=width, minwidth=75 if c in ("path", "tags", "version", "verification") else min(width, 110),
@@ -1081,13 +1086,13 @@ class App:
             ("3. Odczytywanie wyników",
              "Tabela pokazuje rodzaj dopasowania, zgodność, orientacyjną jakość MP3, "
              "rozmiar oraz lokalizację pliku. Program rozpoznaje identyczną zawartość audio "
-             "i podobne nagrania. Ocena jakości jest heurystyczna — uwzględnia m.in. bitrate, "
+             "i podobne nagrania. Najpierw porównuje dźwięk, następnie tytuł i wykonawcę z tagów MP3. "
+             "Różne lub niepełne tagi wymagają ręcznej weryfikacji. Ocena jakości jest heurystyczna — uwzględnia m.in. bitrate, "
              "częstotliwość próbkowania i rozmiar; nie jest oceną odsłuchową. "
              "Czerwone oznaczenie wskazuje plik o niższej jakości w danej parze."),
             ("4. Zaznaczanie sugerowanych duplikatów",
-             "Po zakończeniu analizy program automatycznie zaznacza znalezione pozycje. "
-             "Przycisk „Zaznacz sugerowane duplikaty” zaznacza wszystkie pozycje znajdujące "
-             "się aktualnie w tabeli wyników — zarówno identyczne, jak i podobne. "
+             "Po zakończeniu analizy program zaznacza jedynie sugerowane kopie po weryfikacji audio i tagów. "
+             "Oryginały, różne lub niepełne tagi i niejednoznaczne wersje pozostają niezaznaczone. "
              "Możesz też zaznaczać i odznaczać pozycje ręcznie, używając Ctrl lub Shift."),
             ("5. Odsłuch i lokalizacja",
              "Zaznacz jeden lub więcej wierszy, a następnie użyj „Odsłuch 15 s”, aby "
@@ -1115,7 +1120,14 @@ class App:
              "wymaga internetu i klucza API. Brak wyniku nie oznacza, że utwór nie jest koncertowy. "
              "Nie wykrywamy publiczności na podstawie dźwięku. Po odsłuchu zaznacz pliki i wybierz folder koncertów, "
              "a następnie potwierdź przenoszenie. Nie nadpisujemy istniejących plików."),
-            ("9. Zatrzymywanie i ustawienia",
+            ("9. Czyść / Group — porządkowanie wykonawców",
+             "Przycisk Grupuj obok folderu muzyki odczytuje wykonawcę z tagu MP3 (ID3 TPE1). "
+             "Korzysta z istniejącego folderu wykonawcy albo tworzy go w głównym folderze biblioteki. "
+             "Podfoldery albumów we właściwym folderze wykonawcy pozostają bez zmian. "
+             "Brak tagu i niejednoznaczna lokalizacja oznaczają pominięcie pliku. "
+             "Foldery koncertów i duplikatów są pomijane. Lista przeniesień wymaga potwierdzenia. "
+             "Program nie nadpisuje plików i zapisuje lokalny raport CSV z przeniesień."),
+            ("10. Zatrzymywanie i ustawienia",
              "„Stop” zatrzymuje bieżące skanowanie i pozostawia dotychczas zebrane wyniki. "
              "Program zapamiętuje ostatnio używany folder oraz wybrany motyw jasny lub ciemny. "
              "Pasek stanu pokazuje postęp i liczbę znalezionych oraz przeskanowanych plików."),
@@ -1193,8 +1205,18 @@ class App:
         detail = " — ".join(str(result.get(key, "")) for key in ("artist", "title") if result.get(key))
         return tr(label) + (" · " + detail if detail else "")
 
+    def duplicate_tag_text(self, item):
+        status = item.get("duplicate_tag_status")
+        return tr({"match": "Tagi zgodne", "conflict": "Tagi różne — sprawdź",
+                   "missing": "Brak pełnych tagów", "live": "Wersja LIVE — sprawdź",
+                   "indirect": "Pośrednia zgodność audio — sprawdź",
+                   "unverified": "Tagi nieporównane"}.get(status, "—"))
+
+    def needs_tag_review(self, item):
+        return item.get("duplicate_tag_status") in ("conflict", "missing", "live", "indirect", "unverified")
+
     def is_suggested(self, item, kind, is_duplicate):
-        if not is_duplicate:
+        if not is_duplicate or item.get("duplicate_tag_status") != "match":
             return False
         # Older CSV results may contain approximate matches of live tracks.
         # Such tracks must not be automatically selected as duplicate copies.
@@ -1213,8 +1235,9 @@ class App:
     def update_filter_labels(self):
         counts = self.category_counts()
         duplicate_count = sum(1 for _, _, _, is_duplicate in self.results if is_duplicate)
+        review_count = sum(item_category(i)[0] == REVIEW or self.needs_tag_review(i) for i in self.scanned_items)
         numbers = {"all": len(self.scanned_items), "duplicates": duplicate_count,
-                   "live": counts[LIVE], "review": counts[REVIEW]}
+                   "live": counts[LIVE], "review": review_count}
         for key, btn in self.filter_buttons.items():
             btn.configure(text=f"{tr(self.filter_labels[key])}  {numbers[key]}",
                           style="ActiveFilter.TButton" if key == self.filter_name else "Filter.TButton")
@@ -1226,7 +1249,7 @@ class App:
         if self.filter_name == "live":
             return state == LIVE
         if self.filter_name == "review":
-            return state == REVIEW
+            return state == REVIEW or self.needs_tag_review(item)
         return True
 
     def insert_result(self, item, result, pending=False):
@@ -1241,11 +1264,13 @@ class App:
         tags = []
         if self.is_suggested(item, kind, duplicate):
             tags.append("lower_quality")
-        if state in (LIVE, REVIEW):
+        if self.needs_tag_review(item):
+            tags.append(REVIEW)
+        elif state in (LIVE, REVIEW):
             tags.append(state)
         return self.tree.insert("", "end", values=(
             tr(kind), score, quality_label(item), f'{item.get("size", 0) / 1024 / 1024:.1f} MB',
-            str(item["path"]), tag_summary(item), self.version_text(item), self.verification_text(item)), tags=tags)
+            str(item["path"]), tag_summary(item), self.duplicate_tag_text(item), self.version_text(item), self.verification_text(item)), tags=tags)
 
     def render_inventory(self, auto_select=False):
         self.tree.delete(*self.tree.get_children())
@@ -1336,6 +1361,9 @@ class App:
                         unchanged = False
                         item = {"hash": "", "fp": (0, []), "quality": read_mp3_quality(path)}
                     fresh = read_id3_tags(path)
+                    if old and fresh != old.get("tags"):
+                        unchanged = False
+                        item.pop("verification", None)
                     item.update(path=path, size=stat.st_size, mtime_ns=stat.st_mtime_ns, tags=fresh)
                     items.append(item)
                     self.events.put(("file_scanned", item.copy()))
@@ -1351,11 +1379,9 @@ class App:
                 output = [(by_path[str(Path(old["path"]).resolve())], kind, score, dup)
                           for old, kind, score, dup in prior_results
                           if str(Path(old["path"]).resolve()) in by_path]
-                if any(item_category(item)[0] != OTHER for item, kind, score, dup in output):
-                    # An earlier comparison may have joined a live/studio pair.
-                    # Retain only exact decoded-audio group rows in that case.
-                    output = []
-                    same = False
+            if not same:
+                for item in items:
+                    item.pop("duplicate_tag_status", None)
             self.events.put(("concert_valid", same and self.prior_duplicate_valid))
             self.events.put(("done", output, items, len(files), len(items), None, self.cancel_event.is_set()))
         except Exception as exc:
@@ -1523,6 +1549,152 @@ class App:
             messagebox.showwarning(APP_TITLE, self.status.get() + "\n" + "\n".join(errors[:8]))
         else:
             messagebox.showinfo(APP_TITLE, self.status.get())
+
+    def start_clean(self):
+        if self.tag_job_running:
+            if self.tag_mode in ("clean_plan", "clean_move"):
+                self.tag_cancel.set()
+                self.clean_btn.configure(state="disabled")
+                self.status.set(tr("Zatrzymywanie porządkowania…"))
+            return
+        if self.is_scanning:
+            return
+        folder = self.folder.get().strip()
+        if not folder or not Path(folder).is_dir():
+            messagebox.showwarning(APP_TITLE, tr("Najpierw wybierz prawidłowy folder."))
+            return
+        self.save_settings()
+        self.tag_cancel.clear()
+        self.tag_mode, self.tag_job_running = "clean_plan", True
+        self.clean_btn.configure(text="■ " + tr("Stop"))
+        self.scan_btn.configure(state="disabled")
+        self.folder_entry.configure(state="readonly")
+        self.status.set(tr("Grupuj — przygotowywanie listy plików…"))
+        self.progress.configure(maximum=1, value=0)
+        threading.Thread(target=self._clean_plan_worker,
+                         args=(folder, self.concert_destination.get()), daemon=True).start()
+
+    def _clean_plan_worker(self, folder, destination):
+        try:
+            plan = plan_clean(folder, read_id3_tags, destination, self.tag_cancel.is_set,
+                              lambda n, total: self.events.put(("clean_progress", n, total, None)))
+            self.events.put(("clean_plan", plan, None))
+        except Exception as exc:
+            self.events.put(("clean_plan", None, str(exc)))
+
+    def finish_clean_controls(self):
+        self.tag_job_running = False
+        self.tag_mode = None
+        self.clean_btn.configure(state="normal", text=tr("Grupuj"))
+        self.scan_btn.configure(state="normal")
+        self.folder_entry.configure(state="normal")
+        self.progress.configure(value=0)
+
+    def confirm_clean(self, plan, error):
+        if error:
+            self.finish_clean_controls()
+            self.status.set(tr("Błąd porządkowania."))
+            messagebox.showerror(APP_TITLE, error)
+            return
+        if plan.cancelled or self.tag_cancel.is_set():
+            self.finish_clean_controls()
+            self.status.set(tr("Anulowano porządkowanie. Nie przeniesiono plików."))
+            return
+        folders = {task.directory for task in plan.tasks}
+        new_folders = sum(not directory.exists() for directory in folders)
+        summary = tr("Pliki do przeniesienia: {moves}\nFoldery: {folders} (nowe: {new})\n"
+                     "Już uporządkowane: {already}\nBrak wykonawcy: {missing}\n"
+                     "Niejednoznaczny folder: {ambiguous}\nBłędy odczytu: {errors}").format(
+                     moves=len(plan.tasks), folders=len(folders), new=new_folders,
+                     already=plan.already, missing=plan.missing, ambiguous=plan.ambiguous, errors=len(plan.errors))
+        if not plan.tasks:
+            self.finish_clean_controls()
+            self.status.set(tr("Brak plików do przeniesienia."))
+            messagebox.showinfo(APP_TITLE, summary)
+            return
+        examples = "\n".join(f"{task.source.name} → {task.directory.relative_to(plan.root)}"
+                             for task in plan.tasks[:5])
+        text = f"{plan.root}\n\n{summary}\n\n{examples}\n\n" + tr(
+            "Przenieść pliki według wykonawcy z tagu MP3? Istniejące pliki nie zostaną nadpisane.")
+        if not messagebox.askyesno(APP_TITLE, text):
+            self.finish_clean_controls()
+            self.status.set(tr("Anulowano porządkowanie. Nie przeniesiono plików."))
+            return
+        self.stop_playback()
+        self.tag_mode = "clean_move"
+        self.progress.configure(maximum=max(len(plan.tasks), 1), value=0)
+        threading.Thread(target=self._clean_move_worker, args=(plan,), daemon=True).start()
+
+    def _clean_move_worker(self, plan):
+        try:
+            moved, errors, cancelled = execute_clean(plan, self.tag_cancel.is_set,
+                lambda n, total, count: self.events.put(("clean_progress", n, total, count)))
+            self.events.put(("clean_done", moved, errors, cancelled, len(plan.tasks)))
+        except Exception as exc:
+            self.events.put(("clean_done", [], [str(exc)], False, len(plan.tasks)))
+
+    def finish_clean(self, moved, errors, cancelled, total):
+        # Clean never removes managed tracks from the library. Repoint paths
+        # and cache keys so the next scan can reuse their fingerprints.
+        locations = {os.path.normcase(os.path.abspath(task.source)): (task, dest)
+                     for task, dest in moved}
+        changed = False
+        seen = set()
+        for item in [*self.scanned_items, *[row[0] for row in self.results], *self.cache_items.values()]:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            found = locations.get(os.path.normcase(os.path.abspath(item["path"])))
+            if not found:
+                continue
+            task, dest = found
+            if (item.get("size"), item.get("mtime_ns")) != task.stamp[:2] or item.get("tags") != task.tags:
+                item.update(hash="", fp=(0, []), tags=task.tags, quality={})
+                item.pop("verification", None)
+                item.pop("duplicate_tag_status", None)
+                changed = True
+            item["path"] = dest
+            try:
+                stat = dest.stat()
+                item.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+            except OSError:
+                item.update(hash="", fp=(0, []))
+                changed = True
+        if changed:
+            self.results = []
+            self.duplicate_scan_valid = False
+            for item in self.scanned_items:
+                item.pop("duplicate_tag_status", None)
+        self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items
+                            if item.get("hash") and item.get("fp")}
+        self.finish_clean_controls()
+        self.render_inventory()
+        summary = tr("Przeniesiono: {moved}/{total} · błędy: {errors}.").format(
+            moved=len(moved), total=total, errors=len(errors))
+        if cancelled:
+            summary += " " + tr("Porządkowanie zatrzymane.")
+        self.status.set(summary)
+        # Keep a local record of successful moves (no network or metadata changes).
+        note = ""
+        if moved:
+            try:
+                log_dir = settings_path().parent
+                log_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(mode="w", newline="", encoding="utf-8-sig",
+                        dir=log_dir, prefix="clean_", suffix=".csv", delete=False) as report:
+                    writer = csv.writer(report, delimiter=";")
+                    writer.writerow(["Source", "Destination", "Artist"])
+                    for task, dest in moved:
+                        # Prevent spreadsheet formula interpretation of untrusted tags.
+                        fields = [str(task.source), str(dest), task.artist]
+                        writer.writerow(["'" + value if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value for value in fields])
+                    note = "\n\n" + tr("Raport przeniesień:") + "\n" + report.name
+            except OSError:
+                note = "\n\n" + tr("Nie udało się zapisać raportu.")
+        if errors:
+            messagebox.showwarning(APP_TITLE, summary + "\n" + "\n".join(errors[:8]) + note)
+        else:
+            messagebox.showinfo(APP_TITLE, summary + note)
 
     def start_tag_completion(self, rename=False):
         mode = "rename" if rename else "tags"
@@ -1721,6 +1893,7 @@ class App:
                         item = {"path": path, "hash": audio_hash, "fp": fingerprint,
                                 "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
                                 "tags": read_id3_tags(path), "quality": read_mp3_quality(path)}
+                    item.pop("duplicate_tag_status", None)
                     items.append(item)
                     self.events.put(("file_scanned", item.copy()))
                 except Exception as exc:
@@ -1748,10 +1921,8 @@ class App:
                 for index in indexes[1:]:
                     union(indexes[0], index)
 
-            # For explicitly marked or uncertain concert recordings, only exact
-            # decoded hashes count as duplicate evidence. Do not mix studio and
-            # live variants via transitive approximate matches.
-            guarded_hashes = {item["hash"] for item in items if item_category(item)[0] != OTHER}
+            # Phase 1: retain only audio-based candidates. No tag comparison
+            # or LIVE filtering influences the fingerprint similarity itself.
             total_pairs = len(items) * (len(items) - 1) // 2
             checked = 0
             pair_scores = {}
@@ -1764,13 +1935,45 @@ class App:
                         break
                     a, b = items[i], items[j]
                     checked += 1
-                    if a["hash"] != b["hash"] and a["hash"] not in guarded_hashes and b["hash"] not in guarded_hashes:
+                    if a["hash"] != b["hash"]:
                         score = fingerprint_similarity(a["fp"], b["fp"])
                         if score >= threshold:
-                            union(i, j)
                             pair_scores[(i, j)] = score
                     if checked % 100 == 0 or checked == total_pairs:
                         self.events.put(("compare_progress", checked, total_pairs, len(files)))
+            if self.cancel_event.is_set():
+                self.events.put(("done", [], items, len(files), len(items), None, True))
+                return
+
+            # Phase 2 (last): compare ID3 only for audio candidates. A tag
+            # match by itself never creates a duplicate. LIVE and incomplete
+            # or contradictory tags remain visible for manual verification.
+            guarded_hashes = {item["hash"] for item in items if item_category(item)[0] != OTHER}
+            hash_identities = {h: {tag_identity(items[index]) for index in indexes}
+                               for h, indexes in by_hash.items()}
+            review_evidence = {}
+            total_tags = len(pair_scores) + sum(len(indexes)-1 for indexes in by_hash.values())
+            self.events.put(("tag_compare_progress", 0, total_tags))
+            tag_checked = 0
+            for (i, j), score in pair_scores.items():
+                if self.cancel_event.is_set():
+                    self.events.put(("done", [], items, len(files), len(items), None, True))
+                    return
+                a, b = items[i], items[j]
+                status = compare_tags(a, b)
+                if a["hash"] in guarded_hashes or b["hash"] in guarded_hashes:
+                    status = "live"
+                elif len(hash_identities[a["hash"]]) != 1 or len(hash_identities[b["hash"]]) != 1:
+                    status = "conflict"
+                if status == "match":
+                    union(i, j)
+                else:
+                    for index in (i, j):
+                        if index not in review_evidence or score > review_evidence[index][0]:
+                            review_evidence[index] = (score, status)
+                tag_checked += 1
+                if tag_checked % 100 == 0:
+                    self.events.put(("tag_compare_progress", tag_checked, total_tags))
 
             groups = {}
             for index in range(len(items)):
@@ -1778,40 +1981,42 @@ class App:
 
             output = []
             for indexes in groups.values():
+                if self.cancel_event.is_set():
+                    self.events.put(("done", [], items, len(files), len(items), None, True))
+                    return
                 if len(indexes) < 2:
+                    index = indexes[0]
+                    if index in review_evidence:
+                        score, status = review_evidence[index]
+                        items[index]["duplicate_tag_status"] = status
+                        output.append((items[index], "DO WERYFIKACJI — podobny odcisk audio", f"{score*100:.1f}%", False))
                     continue
-                # Highest bitrate, then sample rate, then file size; path breaks ties
-                # deterministically so the same file remains the original on every scan.
-                best_index = min(
-                    indexes,
-                    key=lambda index: (
-                        -quality_key(items[index])[0],
-                        -quality_key(items[index])[1],
-                        -quality_key(items[index])[2],
-                        str(items[index]["path"]).casefold()
-                    )
-                )
+                best_index = min(indexes, key=lambda index: (
+                    -quality_key(items[index])[0], -quality_key(items[index])[1],
+                    -quality_key(items[index])[2], str(items[index]["path"]).casefold()))
                 best = items[best_index]
                 for index in indexes:
                     item = items[index]
                     if index == best_index:
-                        kind = "ORYGINAŁ — grupa duplikatów"
-                        score_text = "—"
+                        kind, score_text = "ORYGINAŁ — grupa duplikatów", "—"
                     elif item["hash"] == best["hash"]:
-                        kind = "DUPLIKAT — identyczna zawartość audio"
-                        score_text = "100.0%"
+                        kind, score_text = "DUPLIKAT — identyczna zawartość audio", "100.0%"
+                        item["duplicate_tag_status"] = compare_tags(item, best)
+                        tag_checked += 1
+                        if tag_checked % 100 == 0:
+                            self.events.put(("tag_compare_progress", min(tag_checked, total_tags), total_tags))
                     else:
-                        kind = "DUPLIKAT — podobny utwór"
                         score = pair_scores.get((min(index, best_index), max(index, best_index)))
                         if score is None:
-                            score = max(
-                                (value for (left, right), value in pair_scores.items()
-                                 if (left == index and right in indexes) or
-                                    (right == index and left in indexes)),
-                                default=0.0
-                            )
-                        score_text = f"{score * 100:.1f}%"
+                            # A chain of similar tracks is not direct evidence
+                            # of similarity to the selected original.
+                            kind, score_text = "DO WERYFIKACJI — podobny odcisk audio", "—"
+                            item["duplicate_tag_status"] = "indirect"
+                        else:
+                            kind, score_text = "DUPLIKAT — podobny utwór", f"{score*100:.1f}%"
+                            item["duplicate_tag_status"] = compare_tags(item, best)
                     output.append((item, kind, score_text, index != best_index))
+            self.events.put(("tag_compare_progress", total_tags, total_tags))
 
             self.events.put(("done", output, items, len(files), len(items), None, self.cancel_event.is_set()))
         except Exception as exc:
@@ -1854,6 +2059,11 @@ class App:
                     self.progress.configure(maximum=max(total_pairs, 1), value=current)
                     self.scan_counts.set(f"Znalezione pliki: {len(self.scanned_items)}  |  Przeskanowane: {len(self.scanned_items)}/{scanned}")
                     self.status.set(f"Porównywanie odcisków: {current}/{total_pairs} par")
+                elif msg[0] == "tag_compare_progress":
+                    _, current, total = msg
+                    self.progress.configure(maximum=max(total, 1), value=current)
+                    self.status.set(tr("Porównywanie tagów MP3: {current}/{total}").format(current=current, total=total))
+                    self.count_label.configure(text=tr("Porównywanie tagów MP3…"))
                 elif msg[0] == "playback_done":
                     self.play_btn.configure(state="normal", text="▶ " + tr("Odsłuch 15 s"))
                     self.stop_play_btn.configure(state="disabled")
@@ -1868,6 +2078,16 @@ class App:
                     self.status.set(f"Weryfikacja LIVE: {current}/{total} · rozpoznano {found}")
                 elif msg[0] == "concert_valid":
                     self.duplicate_scan_valid = msg[1]
+                elif msg[0] == "clean_progress":
+                    _, current, total, moved_count = msg
+                    self.progress.configure(maximum=max(1, total), value=current)
+                    self.status.set((tr("Grupuj — odczyt tagów: {n}/{total}") if moved_count is None else
+                        tr("Grupuj — przenoszenie: {n}/{total} · przeniesiono {count}")).format(
+                        n=current, total=total, count=moved_count))
+                elif msg[0] == "clean_plan":
+                    self.confirm_clean(msg[1], msg[2])
+                elif msg[0] == "clean_done":
+                    self.finish_clean(*msg[1:])
                 elif msg[0] == "move_progress":
                     _, current, total, moved_count = msg
                     self.progress.configure(maximum=total, value=current)
@@ -1879,6 +2099,8 @@ class App:
                     if changed:
                         self.results = []
                         self.duplicate_scan_valid = False
+                        for item in self.scanned_items:
+                            item.pop("duplicate_tag_status", None)
                     self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items if item.get("hash") and item.get("fp")}
                     self.tag_job_running = False
                     self.verify_btn.configure(state="normal", text="✓ " + tr("Sprawdź LIVE z audio"))
@@ -1893,9 +2115,11 @@ class App:
                 elif msg[0] == "tags_done":
                     _, updated, unmatched, errors, total, error_details = msg
                     self.tag_job_running = False
-                    if any(item_category(item)[0] != OTHER for item, _, _, _ in self.results):
+                    if updated or any(item_category(item)[0] != OTHER for item, _, _, _ in self.results):
                         self.results = []
                         self.duplicate_scan_valid = False
+                        for item in self.scanned_items:
+                            item.pop("duplicate_tag_status", None)
                     self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items if item.get("hash") and item.get("fp")}
                     self.render_inventory()
                     cancelled = self.tag_cancel.is_set()
@@ -1947,7 +2171,7 @@ class App:
                     self.scanned_items = inventory
                     self.cache_items = {str(Path(item["path"]).resolve()): item for item in inventory
                                         if item.get("hash") and item.get("fp")}
-                    self.render_inventory(auto_select=not concert_only)
+                    self.render_inventory(auto_select=not concert_only and not cancelled)
                     if self.design == "dashboard":
                         self.dashboard_status.set("ZATRZYMANO" if cancelled else "ZAKOŃCZONO")
                         self.dashboard_results.set(str(len(inventory)))
@@ -1979,10 +2203,10 @@ class App:
             font = tkfont.nametofont("TkDefaultFont")
             limits = {"kind": (150, 320), "similarity": (72, 110),
                       "quality": (100, 150), "size": (70, 105),
-                      "path": (180, 620), "tags": (160, 520), "version": (138, 220), "verification": (140, 230)}
+                      "path": (180, 620), "tags": (160, 520), "tag_comparison": (150, 260), "version": (138, 220), "verification": (140, 230)}
             headings = {"kind": "RODZAJ DOPASOWANIA", "similarity": "ZGODNOŚĆ",
                         "quality": "JAKOŚĆ MP3", "size": "ROZMIAR",
-                        "path": "LOKALIZACJA PLIKU", "tags": "TAG MP3", "version": "WERSJA / ŹRÓDŁO", "verification": "TAG ↔ AUDIO"}
+                        "path": "LOKALIZACJA PLIKU", "tags": "TAG MP3", "tag_comparison": "PORÓWNANIE TAGÓW", "version": "WERSJA / ŹRÓDŁO", "verification": "TAG ↔ AUDIO"}
             children = self.tree.get_children("")
             for index, column in enumerate(self.tree["columns"]):
                 low, high = limits[column]
@@ -2214,7 +2438,22 @@ class App:
                     if audio_hash and fingerprint and size and mtime_ns:
                         reusable[str(path.resolve())] = item
                     duplicate_label = (row.get("Duplikat") or row.get("Duplicate") or "").strip()
+                    explicit_kind = (row.get("_duplicate_kind") or "").strip()
+                    status = (row.get("_duplicate_tag_status") or "").strip()
+                    if explicit_kind:
+                        if status or row.get("_duplicate_flag") == "1":
+                            item["duplicate_tag_status"] = status if status in {"match","missing","conflict","live","indirect"} else "unverified"
+                        # Stale files must not preserve a verified tag suggestion.
+                        try:
+                            actual = path.stat()
+                            if (actual.st_size, actual.st_mtime_ns) != (size, mtime_ns):
+                                item["duplicate_tag_status"] = "unverified"
+                        except OSError:
+                            item["duplicate_tag_status"] = "unverified"
+                        imported_results.append((item, explicit_kind, row.get("_duplicate_score") or "—", row.get("_duplicate_flag") == "1"))
+                        continue
                     if duplicate_label.startswith("TAK") or duplicate_label.upper().startswith("YES"):
+                        item["duplicate_tag_status"] = "unverified"
                         kind = "Identyczna zawartość audio" if "identyczny" in duplicate_label.lower() or "identical" in duplicate_label.lower() else "Podobny utwór (z importowanego raportu)"
                         imported_results.append((item, kind, "100.0%" if kind == "Identyczna zawartość audio" else "", True))
         except Exception as exc:
@@ -2229,7 +2468,7 @@ class App:
         if any(item_category(item)[0] != OTHER for item in imported):
             # Legacy reports have no per-group provenance. Keep exact matches,
             # but re-evaluate approximate groups before suggesting deletions/moves.
-            self.results = [row for row in imported_results if "identyczna zawartość audio" in row[1].casefold()]
+            self.results = [row for row in imported_results if row[0].get("duplicate_tag_status") != "unverified" or "identyczna zawartość audio" in row[1].casefold()]
         self.duplicate_scan_valid = bool(reusable) and len(self.results) == len(imported_results)
         self.filter_name = "all"
         self.render_inventory(auto_select=True)
@@ -2277,6 +2516,7 @@ class App:
             "TRCK": tr("Numer utworu"), "TDRC": tr("Rok"), "TCON": tr("Gatunek")
         }
         duplicate_types = {}
+        duplicate_rows = {str(item["path"]): (kind, score, is_duplicate) for item, kind, score, is_duplicate in self.results}
         for item, kind, score, is_duplicate in self.results:
             if not self.is_suggested(item, kind, is_duplicate):
                 continue
@@ -2289,7 +2529,8 @@ class App:
             writer.writerow([tr("Nazwa"), tr("Lokalizacja"), tr("Tagi MP3"), tr("Bitrate (kb/s)"),
                              tr("Duplikat"), "_path", "_size_bytes", "_mtime_ns", "_audio_hash",
                              "_duration", "_fingerprint", "_bitrate", "_sample_rate", "_tags_json",
-                             tr("Koncertowe"), tr("TAG ↔ AUDIO"), "_verification_json"])
+                             tr("Koncertowe"), tr("TAG ↔ AUDIO"), "_verification_json", tr("PORÓWNANIE TAGÓW"),
+                             "_duplicate_tag_status", "_duplicate_kind", "_duplicate_score", "_duplicate_flag"])
             for item in sorted(self.scanned_items, key=lambda x: str(x["path"]).casefold()):
                 path = Path(item["path"])
                 size = item.get("size", 0)
@@ -2301,13 +2542,15 @@ class App:
                 quality = item.get("quality", {})
                 bitrate = quality.get("bitrate", 0)
                 fp = item.get("fp", (0, []))
+                kind, score, duplicate = duplicate_rows.get(str(path), ("", "", False))
                 writer.writerow([path.name, str(path.parent), tag_text,
                     f"{bitrate / 1000:.0f}" if bitrate else "",
                     duplicate_types.get(str(path), "Nie"), str(path), size, mtime_ns,
                     item.get("hash", ""), fp[0] if fp else 0,
                     ",".join(str(v) for v in (fp[1] if fp and len(fp) > 1 else [])),
                     bitrate, quality.get("sample_rate", 0), json.dumps(tags, ensure_ascii=False),
-                    self.version_text(item), self.verification_text(item), json.dumps(item.get("verification", {}), ensure_ascii=False)])
+                    self.version_text(item), self.verification_text(item), json.dumps(item.get("verification", {}), ensure_ascii=False),
+                    self.duplicate_tag_text(item), item.get("duplicate_tag_status", ""), kind, score, int(duplicate)])
         messagebox.showinfo(APP_TITLE,
             f"Zapisano bazę CSV. Liczba plików: {len(self.scanned_items)}. Plik zawiera też dane do pominięcia ponownej analizy niezmienionych nagrań.")
 

@@ -40,11 +40,13 @@ jobs:
           python -c "import sys; sys.path.insert(0,'source'); import mp3_duplikaty as m; assert m._native_similarity is not None; assert m.fingerprint_similarity((100,[0]*32),(100,[0]*32)) == 1.0"
           if ($LASTEXITCODE -ne 0) { throw "Python native integration failed" }
 
-      - name: Verify Python source and LIVE detection
+      - name: Verify Python source, LIVE detection and artist grouping
         run: |
-          python -m py_compile source/mp3_duplikaty.py source/concerts.py
+          python -m py_compile source/mp3_duplikaty.py source/concerts.py source/artist_clean.py source/tag_matching.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s source -p test_concerts.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s source -p test_artist_clean.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python source/test_desktop_ui.py
 
@@ -119,7 +121,9 @@ jobs:
           2. Wybierz folder z muzyką.
           3. Ustaw próg zgodności fingerprintu (domyślnie 0.82).
           4. Kliknij Skanuj MP3.
-          5. Zaznacz wyniki do przeniesienia lub wyeksportuj raport CSV.
+          5. Najpierw program porównuje odciski audio, następnie tytuł i
+             wykonawcę z ID3. Różne lub niepełne tagi wymagają weryfikacji.
+             Zaznacz zweryfikowane kopie lub wyeksportuj raport CSV.
           6. Znajdź koncertowe: szybki skan nazw i tagów ID3.
           7. Sprawdź LIVE z audio: porównaj odcisk audio z AcoustID/MusicBrainz
              i lokalnym tytułem oraz wykonawcą (internet i klucz API).
@@ -128,6 +132,12 @@ jobs:
           8. Wybierz folder koncertów, odsłuchaj i zaznacz nagrania, potwierdź
              przeniesienie. Program nigdy nie nadpisuje istniejącej nazwy.
              Rozpoznawanie koncertów nie wykrywa publiczności w sygnale audio.
+          9. Grupuj / Group: wybierz folder muzyki i potwierdź plan. Pliki MP3
+             zostaną uporządkowane według wykonawcy (ID3 TPE1) w istniejących
+             lub nowych folderach. Pliki bez wykonawcy i niejednoznaczne
+             lokalizacje są pomijane, podobnie foldery koncertów i duplikatów.
+             Podfoldery albumów we właściwym folderze wykonawcy pozostają.
+             Raport przeniesień CSV jest zapisywany lokalnie.
 
           Program ma jasny i ciemny motyw (wybor zapamietywany automatycznie)
           oraz okno O programie z informacja o autorze i licencjach.

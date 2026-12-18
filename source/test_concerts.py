@@ -106,15 +106,18 @@ class ConcertTests(unittest.TestCase):
             worker.cancel_event = threading.Event()
             with patch.object(app, "decode_audio", side_effect=lambda path, *_: path.read_bytes()), \
                  patch.object(app, "chromaprint_signature", return_value=(100, [0]*32)), \
-                 patch.object(app, "read_id3_tags", return_value={}), \
+                 patch.object(app, "read_id3_tags", side_effect=lambda path: {"TIT2": "Song (Live)" if "Live" in path.name else "Song", "TPE1": "Artist"}), \
                  patch.object(app, "read_mp3_quality", return_value={}), \
                  patch.object(app, "fingerprint_similarity", return_value=1.0) as similarity:
                 worker._scan_worker(root, "", "", .82)
             done = list(worker.events.queue)[-1]
             self.assertIsNone(done[5])
-            self.assertEqual(similarity.call_count, 1)
-            self.assertEqual(len(done[1]), 2)
-            self.assertTrue(all(concerts.item_category(row[0])[0] == concerts.OTHER for row in done[1]))
+            self.assertEqual(similarity.call_count, 3)
+            self.assertEqual(len(done[1]), 3)
+            live = next(row for row in done[1] if concerts.item_category(row[0])[0] == concerts.LIVE)
+            self.assertEqual(live[0]["duplicate_tag_status"], "live")
+            self.assertFalse(live[3])
+            self.assertEqual(sum(row[3] for row in done[1]), 1)
 
 
 if __name__ == "__main__":

@@ -23,11 +23,20 @@ with tempfile.TemporaryDirectory() as temp:
                 root.update()
                 assert "\n" in app.concert_btn.cget("text")
                 assert app.concert_btn.winfo_ismapped()
+                assert app.clean_btn.winfo_ismapped()
+                assert app.clean_btn.cget("text") == ("Grupuj" if lang == "pl" else "Group")
+                assert app.clean_btn.winfo_rootx() + app.clean_btn.winfo_width() <= root.winfo_rootx() + root.winfo_width()
+                assert "tag_comparison" in app.tree["columns"]
+                assert app.style.layout("GlassTileBlue.TButton") == app.style.layout("TButton")
+                assert app.style.lookup("GlassTileBlue.TButton", "foreground") == "#FFFFFF"
+                assert app.style.lookup("GlassTileBlue.TButton", "background") == "#245A87"
+                assert app.style.lookup("GlassTileBlue.TButton", "relief", ("pressed",)) == "sunken"
                 assert app.move_live_btn.winfo_ismapped()
                 assert app.concert_btn.winfo_rootx() + app.concert_btn.winfo_width() <= root.winfo_rootx() + root.winfo_width()
                 assert app.move_live_btn.winfo_rootx() + app.move_live_btn.winfo_width() <= root.winfo_rootx() + root.winfo_width()
                 assert app.move_live_btn.winfo_rooty() + app.move_live_btn.winfo_height() <= root.winfo_rooty() + root.winfo_height()
                 studio = item(Path(temp) / "Song.mp3", {})
+                studio["duplicate_tag_status"] = "match"
                 live = item(Path(temp) / "Song (Live).mp3", {})
                 review = item(Path(temp) / "Live and Let Die.mp3", {})
                 app.scanned_items = [studio, live, review]
