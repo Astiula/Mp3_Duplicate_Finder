@@ -27,9 +27,10 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 APP_TITLE = "Mp3 Duplicate Finder"
+UI_FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 def windows_language():
-    """Read the language selected in Windows regional settings."""
+    """Read the desktop locale (Windows or POSIX)."""
     try:
         name = ctypes.create_unicode_buffer(85)
         if ctypes.windll.kernel32.GetUserDefaultLocaleName(name, len(name)):
@@ -174,12 +175,41 @@ THIRD_PARTY_NOTICES.txt dołączonym do paczki programu.
 """
 
 
+if sys.platform.startswith("linux"):
+    LICENSE_TEXT = LICENSE_TEXT.replace(
+        "FFmpeg — GPL-3.0-or-later (konkretna kompilacja Windows essentials\n  od Gyan Doshi; warunki i źródła: https://www.gyan.dev/ffmpeg/builds/)",
+        "FFmpeg / ffplay oraz Chromaprint pobierane z repozytorium dystrybucji.\n  Licencje i źródła: https://ffmpeg.org/ oraz https://acoustid.org/chromaprint")
+
+
 def settings_path():
-    base = Path(os.environ.get("APPDATA", Path.home()))
-    return base / "Mp3DuplicateFinder" / "settings.json"
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", Path.home())) / "Mp3DuplicateFinder"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "Mp3DuplicateFinder"
+    return base / "settings.json"
+
+
+def logs_dir():
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Mp3DuplicateFinder"
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "Mp3DuplicateFinder"
+
+
+def external_env():
+    """System programs must not inherit PyInstaller's bundled library path."""
+    env = os.environ.copy()
+    if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = original
+    return env
 
 
 def bundled_tool(name):
+    if sys.platform != "win32" and name.endswith(".exe"):
+        name = name[:-4]
     candidates = []
     if getattr(sys, "_MEIPASS", None):
         candidates.append(Path(sys._MEIPASS) / name)
@@ -188,14 +218,14 @@ def bundled_tool(name):
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
-    return shutil.which(name) or shutil.which(name + ".exe")
+    return shutil.which(name) or (shutil.which(name + ".exe") if sys.platform == "win32" else None)
 
 
 def run_cancellable(cmd, cancel_event, text=False):
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=text, encoding="utf-8" if text else None,
                          errors="replace" if text else None,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                         env=external_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     while True:
         if cancel_event.is_set():
             p.terminate()
@@ -261,7 +291,7 @@ def encoded_chromaprint(path, fpcalc):
     result = subprocess.run([fpcalc, "-length", "0", str(path)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding="utf-8", errors="replace", timeout=120,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        env=external_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise RuntimeError((result.stderr or "Nie udało się wygenerować odcisku Chromaprint.")[-300:])
     for line in result.stdout.splitlines():
@@ -490,10 +520,11 @@ def comparison_notes(a, b):
 
 def _load_native_similarity():
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    dll = base / "mp3finder_core.dll"
-    if not dll.is_file():
+    name = "mp3finder_core.dll" if sys.platform == "win32" else "libmp3finder_core.so"
+    lib = base / name
+    if not lib.is_file():
         return None
-    library = ctypes.CDLL(str(dll))
+    library = ctypes.CDLL(str(lib))
     fn = library.finder_similarity
     ptr = ctypes.POINTER(ctypes.c_uint32)
     fn.argtypes = [ctypes.c_double, ptr, ctypes.c_int, ctypes.c_double, ptr, ctypes.c_int]
@@ -622,7 +653,7 @@ def install_glass_styles(app, palette):
         style.layout(name, native_layout)
         style.configure(name, background=base, foreground=fg, bordercolor=pressed,
                         lightcolor=highlight, darkcolor=pressed, relief="raised", borderwidth=2,
-                        font=("Segoe UI", 10, "bold"), padding=(7, 7 if tile else 5),
+                        font=(UI_FONT, 10, "bold"), padding=(7, 7 if tile else 5),
                         anchor="center", justify="center")
         style.map(name,
                   background=[("disabled", disabled_bg), ("pressed", pressed), ("active", hover)],
@@ -926,45 +957,45 @@ class App:
         self.root.configure(bg=p["bg"])
         if hasattr(self, "equalizer"):
             self.equalizer.configure(background=p["bg"])
-        base_font = "Arial" if self.design == "classic" else "Segoe UI"
+        base_font = "Arial" if self.design == "classic" else UI_FONT
         self.style.configure(".", font=(base_font, 10))
         self.style.configure("App.TFrame", background=p["bg"])
         self.style.configure("Card.TFrame", background=p["surface"], borderwidth=1, relief="solid",
                              bordercolor=p["border"])
         self.style.configure("Title.TLabel", background=p["bg"], foreground=p["text"],
-                             font=("Segoe UI", 20, "bold"))
-        self.style.configure("Subtitle.TLabel", background=p["bg"], foreground=p["muted"], font=("Segoe UI", 9))
+                             font=(UI_FONT, 20, "bold"))
+        self.style.configure("Subtitle.TLabel", background=p["bg"], foreground=p["muted"], font=(UI_FONT, 9))
         self.style.configure("Section.TLabel", background=p["surface"], foreground=p["muted"],
-                             font=("Segoe UI", 9, "bold"))
+                             font=(UI_FONT, 9, "bold"))
         self.style.configure("Body.TLabel", background=p["surface"], foreground=p["text"])
         self.style.configure("Value.TLabel", background=p["surface"], foreground=p["accent"],
-                             font=("Segoe UI", 11, "bold"))
-        self.style.configure("Hint.TLabel", background=p["surface"], foreground=p["muted"], font=("Segoe UI", 8))
-        self.style.configure("Status.TLabel", background=p["bg"], foreground=p["muted"], font=("Segoe UI", 9))
+                             font=(UI_FONT, 11, "bold"))
+        self.style.configure("Hint.TLabel", background=p["surface"], foreground=p["muted"], font=(UI_FONT, 8))
+        self.style.configure("Status.TLabel", background=p["bg"], foreground=p["muted"], font=(UI_FONT, 9))
         self.style.configure("RibbonTabs.TFrame", background=p["surface"])
         self.style.configure("Ribbon.TFrame", background=p["surface"], relief="solid" if self.design == "glassy_modern" else "flat", borderwidth=1 if self.design == "glassy_modern" else 0)
         self.style.configure("RibbonGroup.TFrame", background=p["surface"] if self.design == "glassy_modern" else p["bg"])
         self.style.configure("ResultsCount.TLabel", background=p["bg"], foreground=p["muted"],
-                             font=("Segoe UI", 9))
+                             font=(UI_FONT, 9))
         self.style.configure("StatusBar.TFrame", background=p["surface"], relief="solid", borderwidth=1)
         self.style.configure("RibbonTitle.TLabel", background=p["bg"], foreground=p["text"],
-                             font=("Segoe UI", 15, "bold"))
+                             font=(UI_FONT, 15, "bold"))
         self.style.configure("RibbonVersion.TLabel", background=p["bg"], foreground=p["muted"],
-                             font=("Segoe UI", 9))
+                             font=(UI_FONT, 9))
         self.style.configure("RibbonTabActive.TLabel", background=p["surface"], foreground=p["accent"],
-                             font=("Segoe UI", 9, "bold"))
+                             font=(UI_FONT, 9, "bold"))
         self.style.configure("RibbonTab.TLabel", background=p["surface"], foreground=p["muted"],
-                             font=("Segoe UI", 9))
+                             font=(UI_FONT, 9))
         self.style.configure("RibbonGroupTitle.TLabel", background=p["surface"], foreground=p["muted"],
-                             font=("Segoe UI", 8, "bold"))
+                             font=(UI_FONT, 8, "bold"))
         self.style.configure("RibbonHint.TLabel", background=p["surface"], foreground=p["muted"],
-                             font=("Segoe UI", 8))
+                             font=(UI_FONT, 8))
         self.style.configure("RibbonValue.TLabel", background=p["surface"], foreground=p["accent"],
-                             font=("Segoe UI", 9, "bold"))
+                             font=(UI_FONT, 9, "bold"))
         self.style.configure("ResultsTitle.TLabel", background=p["bg"], foreground=p["text"],
-                             font=("Segoe UI", 11, "bold"))
+                             font=(UI_FONT, 11, "bold"))
         button_pad = (5, 4) if self.design in ("classic", "explorer") else ((12, 9) if self.design == "glassy_modern" else (9, 7))
-        self.style.configure("Desktop.TButton", background=p["surface"], foreground=p["text"], padding=(8, 12), font=("Segoe UI", 10))
+        self.style.configure("Desktop.TButton", background=p["surface"], foreground=p["text"], padding=(8, 12), font=(UI_FONT, 10))
         self.style.map("Desktop.TButton", background=[("pressed", "#65CFFF"), ("active", "#9BE5FF")], foreground=[("pressed", "#10243A"), ("active", "#10243A")])
         self.style.configure("RibbonSmall.TButton", background=p["surface"], foreground=p["text"],
                              padding=button_pad, borderwidth=1, bordercolor=p["border"],
@@ -972,11 +1003,11 @@ class App:
         self.style.map("RibbonSmall.TButton", background=[("active", p["border"])])
         self.style.configure("RibbonLarge.TButton", background=p["surface"], foreground=p["text"],
                              padding=(5, 6), borderwidth=1, bordercolor=p["border"],
-                             font=("Segoe UI", 8))
+                             font=(UI_FONT, 8))
         self.style.map("RibbonLarge.TButton", background=[("active", p["selected"])])
         self.style.configure("RibbonLargeDanger.TButton", background=p["surface"], foreground="#DC2626",
                              padding=(5, 6), borderwidth=1, bordercolor=p["border"],
-                             font=("Segoe UI", 8, "bold"))
+                             font=(UI_FONT, 8, "bold"))
         self.style.map("RibbonLargeDanger.TButton", background=[("active", p["border"])])
         self.style.configure("App.TEntry", fieldbackground=p["tree"], foreground=p["text"],
                              insertcolor=p["text"], bordercolor=p["border"], padding=8)
@@ -1085,20 +1116,20 @@ class App:
                             relief="flat", padx=14, pady=12, spacing1=2,
                             spacing3=5, bg=p["tree"], fg=p["text"],
                             insertbackground=p["text"], selectbackground=p["selected"],
-                            font=("Segoe UI", 10), borderwidth=0,
+                            font=(UI_FONT, 10), borderwidth=0,
                             highlightthickness=0)
         scrollbar.configure(command=help_text.yview)
         scrollbar.pack(side="right", fill="y")
         help_text.pack(side="left", fill="both", expand=True)
 
-        help_text.tag_configure("heading", font=("Segoe UI", 11, "bold"),
+        help_text.tag_configure("heading", font=(UI_FONT, 11, "bold"),
                                  foreground=p["accent"], spacing1=9, spacing3=3)
         help_text.tag_configure("body", foreground=p["text"])
         sections = [
             ("1. Rozpoczęcie pracy",
              "W polu „Folder do przeskanowania” wskaż folder zawierający muzykę MP3. "
              "Program przeszukuje również podfoldery. Następnie kliknij „Skanuj”. "
-             "Wbudowane w wydanie programu narzędzia FFmpeg i fpcalc analizują dźwięk. "
+             "Narzędzia FFmpeg i fpcalc analizują dźwięk. "
              "Nie zmieniaj ani nie przenoś plików podczas skanowania."),
             ("2. Próg podobieństwa",
              "Suwak określa minimalny poziom podobieństwa odcisków audio. Domyślna wartość "
@@ -1182,11 +1213,11 @@ class App:
         ttk.Label(frame, text=APP_TITLE, style="Title.TLabel").pack(anchor="w")
         ttk.Label(frame, text=f"Wersja {APP_VERSION}", style="Subtitle.TLabel").pack(anchor="w", pady=(2, 12))
         ttk.Label(frame, text="AUTOR", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(frame, text=AUTHOR, style="Body.TLabel", font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(4, 12))
+        ttk.Label(frame, text=AUTHOR, style="Body.TLabel", font=(UI_FONT, 11, "bold")).pack(anchor="w", pady=(4, 12))
         ttk.Label(frame, text="INFORMACJE O LICENCJI", style="Section.TLabel").pack(anchor="w")
         box = tk.Text(frame, wrap="word", height=15, relief="flat", padx=10, pady=10,
                       bg=p["tree"], fg=p["text"], insertbackground=p["text"],
-                      font=("Segoe UI", 9), borderwidth=1, highlightthickness=1,
+                      font=(UI_FONT, 9), borderwidth=1, highlightthickness=1,
                       highlightbackground=p["border"])
         box.pack(fill="both", expand=True, pady=(6, 12))
         box.insert("1.0", COPYRIGHT + "\n\n" + LICENSE_TEXT)
@@ -1442,7 +1473,7 @@ class App:
             return
         fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
         if not fpcalc:
-            messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc.exe.")
+            messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc (Chromaprint).")
             return
         api_key = self.acoustid_api_key.strip()
         if not api_key:
@@ -1750,7 +1781,7 @@ class App:
                 self.save_settings()
             fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
             if not fpcalc:
-                messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc.exe.")
+                messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc (Chromaprint).")
                 return
         if not messagebox.askyesno(APP_TITLE, f"Sprawdzić {len(candidates)} plików?"):
             return
@@ -1848,9 +1879,9 @@ class App:
         fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
         missing = []
         if not ffmpeg:
-            missing.append("FFmpeg (ffmpeg.exe)")
+            missing.append("FFmpeg (ffmpeg)")
         if not fpcalc:
-            missing.append("Chromaprint (fpcalc.exe)")
+            missing.append("Chromaprint (fpcalc)")
         if missing:
             messagebox.showerror(APP_TITLE, "Nie znaleziono: " + ", ".join(missing) +
                                  ". Umieść pliki obok programu lub sprawdź paczkę instalacyjną.")
@@ -2096,6 +2127,8 @@ class App:
                     self.status.set(tr("Porównywanie tagów MP3: {current}/{total}").format(current=current, total=total))
                     self.count_label.configure(text=tr("Porównywanie tagów MP3…"))
                 elif msg[0] == "playback_done":
+                    if len(msg) > 2 and msg[2] is not self.playback_stop_event:
+                        continue
                     self.play_btn.configure(state="normal", text="▶ " + tr("Odsłuch 15 s"))
                     self.stop_play_btn.configure(state="disabled")
                     self.status.set(msg[1])
@@ -2166,7 +2199,7 @@ class App:
                         f"Błędy: {errors}"
                     )
                     if error_details:
-                        log_path = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Mp3DuplicateFinder" / "tag_errors.log"
+                        log_path = logs_dir() / "tag_errors.log"
                         try:
                             log_path.parent.mkdir(parents=True, exist_ok=True)
                             log_path.write_text("\n".join(error_details), encoding="utf-8")
@@ -2354,7 +2387,7 @@ class App:
         text = self.tree.heading(column, "text") + "\n" + value
         tk.Label(tip, text=text, justify="left", anchor="w", wraplength=min(720, max(240, self.root.winfo_screenwidth()-70)),
                  background=palette["surface"], foreground=palette["text"], relief="solid", borderwidth=1,
-                 padx=10, pady=7, font=("Segoe UI", 10)).pack(fill="both", expand=True)
+                 padx=10, pady=7, font=(UI_FONT, 10)).pack(fill="both", expand=True)
         tip.update_idletasks()
         x = max(0, min(pointer_x + 14, self.root.winfo_screenwidth() - tip.winfo_reqwidth() - 8))
         y = max(0, min(pointer_y + 20, self.root.winfo_screenheight() - tip.winfo_reqheight() - 8))
@@ -2388,8 +2421,8 @@ class App:
         if not self.stop_play_btn.instate(("disabled",)):
             self.stop_playback()
             return
-        if winsound is None:
-            messagebox.showerror(APP_TITLE, tr("Odsłuch próbek jest dostępny w wersji Windows."))
+        if winsound is None and not bundled_tool("ffplay"):
+            messagebox.showerror(APP_TITLE, "Nie znaleziono ffplay (FFmpeg)." if LANGUAGE == "pl" else "ffplay (FFmpeg) was not found.")
             return
         paths = self.selected_paths()
         if not paths:
@@ -2417,13 +2450,37 @@ class App:
         message = "Odsłuch zakończony."
         process = None
         try:
+            if winsound is None:
+                # Native Linux audio without a temporary WAV, respecting stop.
+                with self.playback_lock:
+                    if stop_event.is_set():
+                        return
+                    process = subprocess.Popen(
+                        [bundled_tool("ffplay"), "-nodisp", "-autoexit", "-loglevel", "error",
+                         "-t", "15", str(path)], stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=external_env())
+                    self.playback_process = process
+                while process.poll() is None:
+                    if stop_event.wait(0.1):
+                        process.terminate()
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                        break
+                if stop_event.is_set():
+                    message = "Odsłuch zatrzymany."
+                elif process.returncode:
+                    raise RuntimeError("ffplay: nie udało się odtworzyć próbki.")
+                return
             fd, wav_path = tempfile.mkstemp(prefix="mp3df_preview_", suffix=".wav")
             os.close(fd)
             cmd = [ffmpeg, "-nostdin", "-y", "-v", "error", "-threads", "1",
                    "-i", str(path), "-t", "15", "-vn", "-ac", "2",
                    "-ar", "44100", "-sample_fmt", "s16", wav_path]
             process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                       env=external_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             with self.playback_lock:
                 self.playback_process = process
             while process.poll() is None:
@@ -2448,13 +2505,14 @@ class App:
             message = f"Błąd odsłuchu: {exc}"
         finally:
             with self.playback_lock:
-                self.playback_process = None
+                if self.playback_process is process:
+                    self.playback_process = None
             if wav_path and os.path.exists(wav_path):
                 try:
                     os.remove(wav_path)
                 except OSError:
                     pass
-            self.events.put(("playback_done", message))
+            self.events.put(("playback_done", message, stop_event))
 
     def stop_playback(self):
         self.playback_stop_event.set()
@@ -2484,9 +2542,9 @@ class App:
             if sys.platform == "win32":
                 os.startfile(path.parent)
             elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(path.parent)])
+                subprocess.Popen(["open", str(path.parent)], env=external_env())
             else:
-                subprocess.Popen(["xdg-open", str(path.parent)])
+                subprocess.Popen(["xdg-open", str(path.parent)], env=external_env())
         except Exception as exc:
             messagebox.showerror(APP_TITLE, str(exc))
 
@@ -2701,17 +2759,42 @@ class App:
 def main():
     root = tk.Tk()
     app = App(root)
+    def close():
+        app.cancel_event.set()
+        app.tag_cancel.set()
+        app.stop_playback()
+        root.destroy()
+    root.protocol("WM_DELETE_WINDOW", close)
     root.mainloop()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        if "--self-test" in sys.argv:
+            assert _native_similarity is not None, "C++ core not loaded"
+            assert fingerprint_similarity((100, [0]*32), (100, [0]*32)) == 1.0
+            assert bundled_tool("ffmpeg") and bundled_tool("fpcalc")
+            if sys.platform.startswith("linux"):
+                assert bundled_tool("ffplay")
+            if len(sys.argv) > sys.argv.index("--self-test") + 1:
+                file = Path(sys.argv[sys.argv.index("--self-test") + 1])
+                assert decode_audio(file, bundled_tool("ffmpeg"), threading.Event())
+                signature = chromaprint_signature(file, bundled_tool("fpcalc"), threading.Event())
+                assert signature[1] and read_id3_tags(file).get("TPE1") == "Kondar Test"
+            root = tk.Tk()
+            app = App(root)
+            root.update()
+            root.destroy()
+            print("MP3 Duplicate Finder", APP_VERSION, "C++/audio/UI self-test OK")
+        else:
+            main()
     except Exception as exc:
+        if "--self-test" in sys.argv:
+            raise
         import traceback
         error_text = traceback.format_exc()
         try:
-            log_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Mp3DuplicateFinder"
+            log_dir = logs_dir()
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "startup_error.log").write_text(error_text, encoding="utf-8")
         except Exception:
@@ -2722,7 +2805,7 @@ if __name__ == "__main__":
             messagebox.showerror(
                 APP_TITLE,
                 "Nie udało się uruchomić aplikacji. Szczegóły zapisano w pliku:\n"
-                + str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Mp3DuplicateFinder" / "startup_error.log")
+                + str(logs_dir() / "startup_error.log")
                 + "\n\n" + str(exc)
             )
             fallback.destroy()
