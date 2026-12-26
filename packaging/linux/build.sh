@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 version=1.5.12
-revision=3
+revision=4
 deb_version="$version-$revision"
 name=mp3-duplicate-finder
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -17,6 +17,7 @@ python -m py_compile source/*.py
 python -m unittest discover -s source -p 'test_concerts.py'
 python -m unittest discover -s source -p 'test_artist_clean.py'
 python -m unittest discover -s source -p 'test_scan_cancel.py'
+python -m unittest discover -s source -p 'test_acoustid.py'
 xvfb-run -a -s '-screen 0 1680x1050x24 -dpi 96' python source/test_desktop_ui.py
 python -m PyInstaller --noconfirm --clean --onefile --noupx \
     --name "$name" --distpath "$work/frozen" --workpath "$work/pyinstaller" \

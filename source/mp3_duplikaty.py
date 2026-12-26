@@ -91,6 +91,9 @@ TRANSLATIONS = {
     "Skanowanie zatrzymane. Wyświetlono dotychczasowe wyniki.": "Scan stopped. Results collected so far are displayed.",
     "ODCISK ZAPISANY — analiza przerwana": "FINGERPRINT SAVED — analysis interrupted",
     "Ustaw klucz AcoustID": "Set AcoustID key",
+    "AcoustID odrzucił klucz aplikacji (kod 4). Ustaw prawidłowy klucz aplikacji w O programie → Ustaw klucz AcoustID. Operacja została przerwana.": "AcoustID rejected the application key (code 4). Enter a valid application key in About → Set AcoustID key. The operation has been stopped.",
+    "AcoustID ograniczył liczbę zapytań (HTTP 429). Spróbuj ponownie później.": "AcoustID rate limit reached (HTTP 429). Try again later.",
+    "Klucz AcoustID zaakceptowany.": "AcoustID key accepted.",
     "Klucz AcoustID zapisano lokalnie.": "AcoustID key saved locally.",
     "Zakończono. Sprawdź wyniki przed przenoszeniem.": "Finished. Review the results before moving files.",
     "Zakończono. Nie znaleziono dopasowań.": "Finished. No matches found.",
@@ -154,9 +157,10 @@ def tr(value):
     return TRANSLATIONS.get(value, value) if LANGUAGE == "en" else value
 
 APP_VERSION = "1.5.12"
-# Publiczny klucz klienta aplikacji (zgoda autora na dystrybucję).
-# Lokalny klucz użytkownika i zmienna środowiskowa mogą go zastąpić.
-ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "").strip() or "gjkDh0Wa92"
+# Publiczny klucz klienta aplikacji, zaakceptowany przez rzeczywisty serwer.
+EMBEDDED_ACOUSTID_KEY = "uHnyVP2ok3"
+REVOKED_ACOUSTID_KEY_SHA256 = "b33db839ce1227ba4fd94637581ff7e01363c62de9d04de6961dad7c7ac01523"
+ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "").strip() or EMBEDDED_ACOUSTID_KEY
 UI_DESIGN = "glassy_modern"
 AUTHOR = "Konrad Astachow (Kondar)"
 COPYRIGHT = "© 2026 Konrad Astachow (Kondar). Wszelkie prawa zastrzeżone."
@@ -214,6 +218,24 @@ def write_settings(values):
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
+
+
+def configured_acoustid_key():
+    """Migrate only the verified rejected r3 default; retain custom keys."""
+    values = read_settings()
+    stored = str(values.get("acoustid_api_key") or "").strip()
+    if stored and hashlib.sha256(stored.encode("utf-8")).hexdigest() != REVOKED_ACOUSTID_KEY_SHA256:
+        return stored
+    active = ACOUSTID_API_KEY
+    if hashlib.sha256(active.encode("utf-8")).hexdigest() == REVOKED_ACOUSTID_KEY_SHA256:
+        active = EMBEDDED_ACOUSTID_KEY
+    if stored:
+        values["acoustid_api_key"] = active
+        try:
+            write_settings(values)
+        except OSError:
+            pass  # Effective key still changes; no other settings are altered.
+    return active
 
 
 def save_acoustid_key(key):
@@ -371,7 +393,49 @@ def encoded_chromaprint(path, fpcalc):
     raise RuntimeError("fpcalc nie zwrócił zakodowanego odcisku audio.")
 
 
+class AcoustIDInvalidKey(RuntimeError):
+    def __init__(self):
+        super().__init__(tr("AcoustID odrzucił klucz aplikacji (kod 4). Ustaw prawidłowy klucz aplikacji w O programie → Ustaw klucz AcoustID. Operacja została przerwana."))
+
+
+class AcoustIDRateLimit(RuntimeError):
+    def __init__(self):
+        super().__init__(tr("AcoustID ograniczył liczbę zapytań (HTTP 429). Spróbuj ponownie później."))
+
+
+_acoustid_lock = threading.Lock()
+_acoustid_last_request = 0.0
+
+
+def _acoustid_error(payload, http_status=None):
+    """Distinguish a global authentication failure from a bad track."""
+    error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    if isinstance(error, dict):
+        if str(error.get("code")) == "4" or str(error.get("message", "")).strip().casefold() == "invalid api key":
+            raise AcoustIDInvalidKey()
+    if http_status == 401:
+        raise AcoustIDInvalidKey()
+    if http_status == 429:
+        raise AcoustIDRateLimit()
+
+
+def check_acoustid_key(key):
+    # Fingerprint of a generated 20-second test tone, not a user's MP3.
+    # An empty match list is fine: the service accepted the client key.
+    acoustid_lookup(key, 20, "AQAAjEmUaEkSZSoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    return True
+
+
 def acoustid_lookup(api_key, duration, fingerprint, all_matches=False):
+    global _acoustid_last_request
+    if not api_key or not api_key.strip():
+        raise AcoustIDInvalidKey()
+    # AcoustID permits about three requests per second per user.
+    with _acoustid_lock:
+        delay = 0.35 - (time.monotonic() - _acoustid_last_request)
+        if delay > 0:
+            time.sleep(delay)
+        _acoustid_last_request = time.monotonic()
     # Fingerprints can be very long. POST avoids URL-length limits and is the
     # documented form-friendly way to submit the lookup parameters.
     form_data = urllib.parse.urlencode({
@@ -394,10 +458,16 @@ def acoustid_lookup(api_key, duration, fingerprint, all_matches=False):
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read(1000).decode("utf-8", "replace").strip()
+        try:
+            error_payload = json.loads(body)
+        except ValueError:
+            error_payload = {}
+        _acoustid_error(error_payload, exc.code)
         raise RuntimeError(
             f"AcoustID HTTP {exc.code}: {body or exc.reason}"
         ) from exc
     if payload.get("status") != "ok":
+        _acoustid_error(payload)
         raise RuntimeError("AcoustID: " + str(payload.get("error", "błąd usługi")))
     matches = [(float(result.get("score", 0)), recording)
                for result in payload.get("results", [])
@@ -792,7 +862,8 @@ class App:
         self.tag_job_running = False
         self.tag_cancel = threading.Event()
         self.tag_mode = None
-        self.acoustid_api_key = str(read_settings().get("acoustid_api_key") or ACOUSTID_API_KEY).strip()
+        self.acoustid_api_key = configured_acoustid_key()
+        self._acoustid_key_rejected = False
         self.design = UI_DESIGN
         self.theme_name = "dark" if self.design == "dark_pro" else self.load_theme()
         self.last_folder = self.load_last_folder()
@@ -844,6 +915,7 @@ class App:
         except (OSError, ValueError) as exc:
             messagebox.showerror(APP_TITLE, str(exc), parent=parent or self.root)
             return False
+        self._acoustid_key_rejected = False
         self.status.set(tr("Klucz AcoustID zapisano lokalnie."))
         return True
 
@@ -1560,7 +1632,7 @@ class App:
             messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc (Chromaprint).")
             return
         api_key = self.acoustid_api_key.strip()
-        if not api_key:
+        if not api_key or self._acoustid_key_rejected:
             if not self.configure_acoustid_key():
                 return
             api_key = self.acoustid_api_key
@@ -1578,6 +1650,7 @@ class App:
     def _verify_worker(self, candidates, api_key, fpcalc):
         checked = found = errors = 0
         changed = False
+        fatal = None
         for item in candidates:
             if self.tag_cancel.is_set():
                 break
@@ -1623,12 +1696,17 @@ class App:
                 self.tag_cancel.wait(.4)
             except InterruptedError:
                 break
+            except (AcoustIDInvalidKey, AcoustIDRateLimit) as exc:
+                errors += 1
+                checked += 1
+                fatal = (isinstance(exc, AcoustIDInvalidKey), str(exc))
+                break
             except Exception:
                 item["verification"] = {"status": "error"}
                 errors += 1
             checked += 1
             self.events.put(("verify_progress", checked, len(candidates), found))
-        self.events.put(("verify_done", checked, found, errors, changed))
+        self.events.put(("verify_done", checked, found, errors, changed, fatal))
 
     def move_concerts(self):
         if self.is_scanning or self.tag_job_running:
@@ -1855,7 +1933,7 @@ class App:
         api_key = self.acoustid_api_key.strip()
         fpcalc = None
         if not rename:
-            if not api_key:
+            if not api_key or self._acoustid_key_rejected:
                 if not self.configure_acoustid_key():
                     return
                 api_key = self.acoustid_api_key
@@ -1877,6 +1955,7 @@ class App:
     def _tag_completion_worker(self, candidates, api_key, fpcalc, rename):
         updated = unmatched = completed = 0
         error_details = []
+        fatal = None
         total = len(candidates)
         for item in candidates:
             if self.tag_cancel.is_set():
@@ -1898,13 +1977,15 @@ class App:
                 elif any(not tags.get(k) for k in ("TIT2", "TPE1", "TALB", "TRCK", "TDRC", "TCON")):
                     stage = "Chromaprint"
                     stdout, stderr = run_cancellable([fpcalc, "-length", "0", str(path)], self.tag_cancel, text=True)
-                    fingerprint = next((line.split("=", 1)[1].strip() for line in stdout.splitlines() if line.startswith("FINGERPRINT=")), "")
-                    if not fingerprint:
-                        raise RuntimeError("Brak fingerprintu")
+                    fields = dict(line.split("=", 1) for line in stdout.splitlines() if "=" in line)
+                    fingerprint = fields.get("FINGERPRINT", "").strip()
+                    duration = float(fields.get("DURATION", 0))
+                    if not fingerprint or duration <= 0:
+                        raise RuntimeError("Brak fingerprintu lub czasu trwania")
                     if self.tag_cancel.is_set():
                         break
                     stage = "AcoustID"
-                    score, match = acoustid_lookup(api_key, item["fp"][0], fingerprint)
+                    score, match = acoustid_lookup(api_key, duration, fingerprint)
                     if self.tag_cancel.is_set():
                         break
                     if match and score >= 0.80 and match.get("id"):
@@ -1930,11 +2011,18 @@ class App:
                     unmatched += 1
             except InterruptedError:
                 break
+            except (AcoustIDInvalidKey, AcoustIDRateLimit) as exc:
+                # The same client key applies to every file; never retry the
+                # remainder of a library with a rejected key.
+                error_details.append(f"{path.name} — etap: {stage} — {type(exc).__name__}: {exc}")
+                fatal = (isinstance(exc, AcoustIDInvalidKey), str(exc))
+                completed += 1
+                break
             except Exception as exc:
                 error_details.append(f"{path.name} — etap: {stage} — {type(exc).__name__}: {exc}")
             completed += 1
             self.events.put(("tags_progress", completed, total, updated))
-        self.events.put(("tags_done", updated, unmatched, len(error_details), completed, error_details))
+        self.events.put(("tags_done", updated, unmatched, len(error_details), completed, error_details, fatal))
 
     def _remember_scan_inventory(self, folder):
         # A stopped repeat scan may not have reached all records of the same
@@ -2253,7 +2341,7 @@ class App:
                 elif msg[0] == "move_done":
                     self.finish_move(msg[1], msg[2])
                 elif msg[0] == "verify_done":
-                    _, checked, found, errors, changed = msg
+                    _, checked, found, errors, changed, fatal = msg
                     if changed:
                         self.results = []
                         self.duplicate_scan_valid = False
@@ -2264,23 +2352,32 @@ class App:
                     self.verify_btn.configure(state="normal", text="✓ " + tr("Sprawdź LIVE z audio"))
                     self.scan_btn.configure(state="normal")
                     self.progress.configure(value=0)
+                    if fatal:
+                        self._acoustid_key_rejected = fatal[0]
+                        self.filter_name = "all"
                     self.render_inventory()
                     self.status.set(f"Weryfikacja LIVE: sprawdzono {checked}, dopasowania {found}, błędy {errors}.")
+                    if fatal:
+                        self.status.set(fatal[1])
+                        messagebox.showwarning(APP_TITLE, fatal[1])
                 elif msg[0] == "tags_progress":
                     _, current, total, updated = msg
                     self.progress.configure(maximum=max(total, 1), value=current)
                     self.status.set(f"{'Zmiana nazw' if self.tag_mode == 'rename' else 'Rozpoznawanie tagów'}: {current}/{total} · zmieniono {updated}")
                 elif msg[0] == "tags_done":
-                    _, updated, unmatched, errors, total, error_details = msg
+                    _, updated, unmatched, errors, total, error_details, fatal = msg
                     self.tag_job_running = False
-                    if updated or any(item_category(item)[0] != OTHER for item, _, _, _ in self.results):
+                    if updated or (not fatal and any(item_category(item)[0] != OTHER for item, _, _, _ in self.results)):
                         self.results = []
                         self.duplicate_scan_valid = False
                         for item in self.scanned_items:
                             item.pop("duplicate_tag_status", None)
                     self.cache_items = {str(Path(item["path"]).resolve()): item for item in self.scanned_items if item.get("hash") and item.get("fp")}
+                    if fatal:
+                        self._acoustid_key_rejected = fatal[0]
+                        self.filter_name = "all"
                     self.render_inventory()
-                    cancelled = self.tag_cancel.is_set()
+                    cancelled = self.tag_cancel.is_set() or bool(fatal)
                     self.tag_btn.configure(state="normal", text="◎ " + tr("Uzupełnij tagi z internetu"))
                     self.rename_btn.configure(state="normal", text="✎ " + tr("Zmień nazwę z tagu"))
                     self.scan_btn.configure(state="normal")
@@ -2292,6 +2389,9 @@ class App:
                         f"Brak pewnego dopasowania / bez zmian: {unmatched}\n"
                         f"Błędy: {errors}"
                     )
+                    if fatal:
+                        self.status.set(fatal[1])
+                        summary = fatal[1] + "\n\n" + summary
                     if error_details:
                         log_path = logs_dir() / "tag_errors.log"
                         try:
@@ -2895,6 +2995,15 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--check-acoustid-key" in sys.argv:
+        try:
+            key = configured_acoustid_key()
+            check_acoustid_key(key)
+            print(tr("Klucz AcoustID zaakceptowany."))
+        except (OSError, RuntimeError, ValueError, urllib.error.URLError) as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     if "--set-acoustid-key" in sys.argv:
         import getpass
         try:
