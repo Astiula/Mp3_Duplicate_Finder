@@ -8,5 +8,5 @@ Icon=mp3-duplicate-finder
 Terminal=false
 Categories=AudioVideo;Audio;
 StartupNotify=false
-StartupWMClass=MP3DuplicateFinder
+StartupWMClass=Mp3-duplicate-finder
 

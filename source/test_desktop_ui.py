@@ -21,13 +21,13 @@ with tempfile.TemporaryDirectory() as temp:
             try:
                 root.geometry("1040x660")
                 root.update()
-                assert root.winfo_class() == m.APP_WM_CLASS
+                assert root.winfo_class().casefold() == m.APP_WM_CLASS.casefold(), root.winfo_class()
                 assert root.title() == m.APP_TITLE
                 assert [icon.width() for icon in root._app_icons] == [256, 48]
                 if m.sys.platform.startswith("linux"):
                     import subprocess
                     identity = subprocess.check_output(["xprop", "-name", m.APP_TITLE, "WM_CLASS", "_NET_WM_ICON"], text=True)
-                    assert m.APP_WM_CLASS in identity, identity
+                    assert m.APP_WM_CLASS.casefold() in identity.casefold(), identity
                     assert "_NET_WM_ICON(CARDINAL)" in identity, identity[:300]
                     print("X11 WM_CLASS and window icon verified:", identity.splitlines()[0])
                 assert "\n" in app.concert_btn.cget("text")

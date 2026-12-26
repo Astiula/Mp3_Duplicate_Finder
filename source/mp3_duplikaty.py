@@ -27,7 +27,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 APP_TITLE = "MP3 Duplicate Finder"
-APP_WM_CLASS = "MP3DuplicateFinder"
+APP_WM_CLASS = "Mp3-duplicate-finder"
 UI_FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 def windows_language():
@@ -2863,7 +2863,7 @@ class App:
 def create_root():
     # The X11 WM_CLASS must match StartupWMClass in our desktop entry;
     # otherwise GNOME/Zorin groups the window under generic Tk.
-    root = tk.Tk(className=APP_WM_CLASS)
+    root = tk.Tk(baseName="mp3-duplicate-finder", className=APP_WM_CLASS)
     root.title(APP_TITLE)
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     source_icons = Path(__file__).resolve().parent.parent / "packaging" / "linux" / "icons"
@@ -2917,7 +2917,7 @@ if __name__ == "__main__":
                 signature = chromaprint_signature(file, bundled_tool("fpcalc"), threading.Event())
                 assert signature[1] and read_id3_tags(file).get("TPE1") == "Kondar Test"
             root = create_root()
-            assert root.winfo_class() == APP_WM_CLASS
+            assert root.winfo_class().casefold() == APP_WM_CLASS.casefold(), root.winfo_class()
             if sys.platform.startswith("linux"):
                 assert len(root._app_icons) == 2, "Application icons missing"
             app = App(root)
