@@ -92,5 +92,30 @@ with tempfile.TemporaryDirectory() as temp:
                 root.update()
                 assert app.tree.column("path", "width") >= 340
                 assert app.tree.column("tags", "width") >= 340
+                # Cancellation after fingerprinting must show the whole
+                # inventory, even when the previous view was an empty filter.
+                app.scanned_items = [dict(x, hash="test", fp=(120, [0]*32)) for x in (studio, live, review)]
+                app.results = []
+                app.is_scanning = True
+                app.scan_mode = "duplicates"
+                app.set_filter("duplicates")
+                assert not app.tree.get_children()
+                app.finish_scan([], [], 3, 3, None, True)
+                root.update()
+                assert app.filter_name == "all"
+                assert len(app.scanned_items) == len(app.tree.get_children()) == 3
+                assert len(app.cache_items) == 3
+                assert not app.tree.selection()
+                assert not app.duplicate_scan_valid
+                assert app.stop_btn.instate(("disabled",))
+                # Same behavior for an exception after files were streamed.
+                app.scan_mode = "duplicates"
+                app.is_scanning = True
+                app.set_filter("duplicates")
+                with patch.object(m.messagebox, "showerror"):
+                    app.finish_scan([], [], 3, 3, "test error", False)
+                assert len(app.tree.get_children()) == 3
+                assert app.filter_name == "all"
             finally:
                 root.destroy()
+

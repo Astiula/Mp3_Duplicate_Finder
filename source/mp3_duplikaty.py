@@ -88,6 +88,9 @@ TRANSLATIONS = {
     "Błąd analizy": "Scan error",
     "Analiza w toku…": "Analysis in progress…", "Wystąpił błąd podczas analizy.": "An error occurred during the scan.",
     "Skanowanie zatrzymane. Wyświetlono dotychczasowe wyniki.": "Scan stopped. Results collected so far are displayed.",
+    "ODCISK ZAPISANY — analiza przerwana": "FINGERPRINT SAVED — analysis interrupted",
+    "Ustaw klucz AcoustID": "Set AcoustID key",
+    "Klucz AcoustID zapisano lokalnie.": "AcoustID key saved locally.",
     "Zakończono. Sprawdź wyniki przed przenoszeniem.": "Finished. Review the results before moving files.",
     "Zakończono. Nie znaleziono dopasowań.": "Finished. No matches found.",
     "Odsłuch próbek jest dostępny w wersji Windows.": "Audio preview is available in the Windows version.",
@@ -150,8 +153,8 @@ def tr(value):
     return TRANSLATIONS.get(value, value) if LANGUAGE == "en" else value
 
 APP_VERSION = "1.5.12"
-# Domyślny klucz aplikacji AcoustID przekazany przez użytkownika.
-ACOUSTID_API_KEY = ""
+# Opcjonalny klucz ze środowiska; zapis użytkownika ma pierwszeństwo.
+ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "").strip()
 UI_DESIGN = "glassy_modern"
 AUTHOR = "Konrad Astachow (Kondar)"
 COPYRIGHT = "© 2026 Konrad Astachow (Kondar). Wszelkie prawa zastrzeżone."
@@ -187,6 +190,70 @@ def settings_path():
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "Mp3DuplicateFinder"
     return base / "settings.json"
+
+
+def read_settings():
+    try:
+        values = json.loads(settings_path().read_text(encoding="utf-8"))
+        return values if isinstance(values, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_settings(values):
+    """Atomic replacement, with permission restricted to the current user."""
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temp = tempfile.mkstemp(prefix=".settings-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(values, f, ensure_ascii=False)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def save_acoustid_key(key):
+    key = key.strip()
+    if not key:
+        raise ValueError("Empty AcoustID key")
+    values = read_settings()
+    values["acoustid_api_key"] = key
+    write_settings(values)
+    return key
+
+
+def inventory_key(item):
+    return os.path.normcase(os.path.abspath(os.fspath(item["path"])))
+
+
+def interrupted_inventory(previous, streamed, final, folder=None, destination=None):
+    """Keep actual scanned records and still-valid previous records for this folder.
+    Partial duplicate groups must never become suggested copies.
+    """
+    collected = {inventory_key(item): dict(item) for item in streamed}
+    collected.update((inventory_key(item), dict(item)) for item in final)
+    if folder is not None:
+        folder = Path(folder).absolute()
+        for item in previous:
+            key = inventory_key(item)
+            if key in collected:
+                continue
+            path = Path(item["path"]).absolute()
+            try:
+                relative = path.relative_to(folder)
+                if any(excluded_directory(folder.joinpath(*relative.parts[:i]), destination)
+                       for i in range(1, len(relative.parts))):
+                    continue
+                stat = path.stat()
+                if (stat.st_size, stat.st_mtime_ns) == (item.get("size"), item.get("mtime_ns")):
+                    collected[key] = dict(item)
+            except (OSError, ValueError):
+                continue
+    for item in collected.values():
+        item.pop("duplicate_tag_status", None)
+    return list(collected.values())
 
 
 def logs_dir():
@@ -709,6 +776,8 @@ class App:
         self.scan_mode = None
         self.inventory_folder = None
         self.duplicate_scan_valid = False
+        self.scan_incomplete = False
+        self._scan_previous_items = []
         self.concert_destination = tk.StringVar()
         self.folder = tk.StringVar()
         self.status = tk.StringVar(value="Wybierz folder z muzyką, aby rozpocząć.")
@@ -721,10 +790,7 @@ class App:
         self.tag_job_running = False
         self.tag_cancel = threading.Event()
         self.tag_mode = None
-        try:
-            self.acoustid_api_key = (json.loads(settings_path().read_text(encoding="utf-8")).get("acoustid_api_key", "") or ACOUSTID_API_KEY)
-        except Exception:
-            self.acoustid_api_key = ACOUSTID_API_KEY
+        self.acoustid_api_key = str(read_settings().get("acoustid_api_key") or ACOUSTID_API_KEY).strip()
         self.design = UI_DESIGN
         self.theme_name = "dark" if self.design == "dark_pro" else self.load_theme()
         self.last_folder = self.load_last_folder()
@@ -756,19 +822,28 @@ class App:
 
     def save_settings(self):
         try:
-            path = settings_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            current = {}
-            try:
-                current = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+            current = read_settings()
             current.update({"theme": self.theme_name, "last_folder": self.folder.get().strip(), "concert_destination": self.concert_destination.get()})
             if getattr(self, "acoustid_api_key", ""):
                 current["acoustid_api_key"] = self.acoustid_api_key
-            path.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+            write_settings(current)
         except Exception:
             pass
+
+    def configure_acoustid_key(self, parent=None):
+        if self.tag_job_running or self.is_scanning:
+            return False
+        key = simpledialog.askstring(APP_TITLE, tr("Ustaw klucz AcoustID"), show="*",
+                                     parent=parent or self.root)
+        if not key or not key.strip():
+            return False
+        try:
+            self.acoustid_api_key = save_acoustid_key(key)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(APP_TITLE, str(exc), parent=parent or self.root)
+            return False
+        self.status.set(tr("Klucz AcoustID zapisano lokalnie."))
+        return True
 
     def save_theme(self):
         self.save_settings()
@@ -1188,7 +1263,7 @@ class App:
              "żeby dopasować kolumnę do treści. Po zatrzymaniu kursora nad skróconą lokalizacją "
              "lub tagiem pojawia się pełny tekst."),
             ("11. Zatrzymywanie i ustawienia",
-             "„Stop” zatrzymuje bieżące skanowanie i pozostawia dotychczas zebrane wyniki. "
+             "„Stop” zatrzymuje bieżące skanowanie, odcisk audio i tagi już przeczytanych plików pozostają na liście Wszystkie. "
              "Program zapamiętuje ostatnio używany folder oraz wybrany motyw jasny lub ciemny. "
              "Pasek stanu pokazuje postęp i liczbę znalezionych oraz przeskanowanych plików."),
         ]
@@ -1222,7 +1297,11 @@ class App:
         box.pack(fill="both", expand=True, pady=(6, 12))
         box.insert("1.0", COPYRIGHT + "\n\n" + LICENSE_TEXT)
         box.configure(state="disabled")
-        GlassButton(frame, text="Zamknij", command=win.destroy, style="Primary.TButton").pack(anchor="e")
+        bottom = ttk.Frame(frame, style="App.TFrame")
+        bottom.pack(fill="x")
+        GlassButton(bottom, text=tr("Ustaw klucz AcoustID"), command=lambda: self.configure_acoustid_key(win),
+                    style="Primary.TButton").pack(side="left")
+        GlassButton(bottom, text="Zamknij", command=win.destroy, style="Primary.TButton").pack(side="right")
 
     def choose(self):
         if self.is_scanning or self.tag_job_running:
@@ -1318,6 +1397,7 @@ class App:
             kind, score, duplicate = result
         else:
             kind = "ANALIZA W TOKU…" if pending and self.scan_mode == "duplicates" else (
+                "ODCISK ZAPISANY — analiza przerwana" if item.get("hash") and getattr(self, "scan_incomplete", False) else
                 "BRAK DUPLIKATÓW" if item.get("hash") and not pending and getattr(self, "duplicate_scan_valid", False)
                 else "Nie analizowano audio")
             score, duplicate = "—", False
@@ -1383,6 +1463,7 @@ class App:
         prior = {str(Path(item["path"]).resolve()): item for item in self.scanned_items}
         prior_results = list(self.results)
         self.prior_duplicate_valid = self.duplicate_scan_valid
+        self._remember_scan_inventory(folder)
         self.duplicate_scan_valid = False
         self.inventory_folder = Path(folder).resolve()
         self.cancel_event.clear()
@@ -1393,6 +1474,7 @@ class App:
         self.set_filter("live")
         self.concert_btn.configure(text="■ Zatrzymaj")
         self.progress.configure(maximum=1, value=0)
+        self.stop_btn.configure(state="normal")
         threading.Thread(target=self._concert_worker,
                          args=(Path(folder), self.concert_destination.get(), prior, prior_results),
                          daemon=True).start()
@@ -1477,11 +1559,9 @@ class App:
             return
         api_key = self.acoustid_api_key.strip()
         if not api_key:
-            api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
-            if not api_key or not api_key.strip():
+            if not self.configure_acoustid_key():
                 return
-            self.acoustid_api_key = api_key.strip()
-            self.save_settings()
+            api_key = self.acoustid_api_key
         if not messagebox.askyesno(APP_TITLE, f"Porównać nagrania z tagami MP3 ({len(candidates)} plików)?\n"
                                   "Do AcoustID trafią wyłącznie odciski audio i czasy trwania, nie pliki MP3. "
                                   "Operacja wymaga internetu i może długo potrwać. Tagi pozostaną bez zmian."):
@@ -1774,11 +1854,9 @@ class App:
         fpcalc = None
         if not rename:
             if not api_key:
-                api_key = simpledialog.askstring(APP_TITLE, "Wklej klucz API AcoustID:", parent=self.root)
-                if not api_key or not api_key.strip():
+                if not self.configure_acoustid_key():
                     return
-                self.acoustid_api_key = api_key.strip()
-                self.save_settings()
+                api_key = self.acoustid_api_key
             fpcalc = bundled_tool("fpcalc.exe") or bundled_tool("fpcalc")
             if not fpcalc:
                 messagebox.showerror(APP_TITLE, "Nie znaleziono fpcalc (Chromaprint).")
@@ -1856,6 +1934,13 @@ class App:
             self.events.put(("tags_progress", completed, total, updated))
         self.events.put(("tags_done", updated, unmatched, len(error_details), completed, error_details))
 
+    def _remember_scan_inventory(self, folder):
+        # A stopped repeat scan may not have reached all records of the same
+        # library yet; retain previous records as long as their file stat matches.
+        self._scan_previous_items = (list(self.scanned_items)
+                                     if self.inventory_folder == Path(folder).resolve() else [])
+        self.scan_incomplete = False
+
     def stop_scan(self):
         if self.is_scanning:
             self.cancel_event.set()
@@ -1890,6 +1975,7 @@ class App:
         self.cancel_event.clear()
         self.is_scanning = True
         self.scan_mode = "duplicates"
+        self._remember_scan_inventory(folder)
         self.duplicate_scan_valid = False
         self.inventory_folder = Path(folder).resolve()
         self.reset_concert_destination(only_empty=True)
@@ -1915,8 +2001,8 @@ class App:
 
     def _scan_worker(self, folder, ffmpeg, fpcalc, threshold, cached_items=None, destination=None):
         cached_items = cached_items or {}
+        files, items = [], []
         try:
-            files = []
             # Do not descend into folders reserved for duplicate files.
             # Match folder names case-insensitively on every operating system.
 
@@ -1932,7 +2018,6 @@ class App:
             files.sort(key=lambda p: str(p).casefold())
             self.events.put(("progress_init", len(files)))
             self.events.put(("status", f"Znaleziono {len(files)} plików MP3. Obliczanie odcisków audio…"))
-            items = []
             for i, path in enumerate(files, 1):
                 if self.cancel_event.is_set():
                     break
@@ -1958,9 +2043,14 @@ class App:
                     item.pop("duplicate_tag_status", None)
                     items.append(item)
                     self.events.put(("file_scanned", item.copy()))
+                except InterruptedError:
+                    break
                 except Exception as exc:
                     self.events.put(("status", f"Pominięto {path.name}: {exc}"))
                 self.events.put(("progress", "Skanowanie plików", i, len(files)))
+            if self.cancel_event.is_set():
+                self.events.put(("done", [], items, len(files), len(items), None, True))
+                return
             # Build connected duplicate groups. Exact hashes and sufficiently similar
             # fingerprints belong to the same group; each group gets one canonical original.
             parent = list(range(len(items)))
@@ -1989,6 +2079,7 @@ class App:
             checked = 0
             pair_scores = {}
             self.events.put(("compare_init", total_pairs, len(files)))
+            last_progress_at = time.monotonic()
             for i in range(len(items)):
                 if self.cancel_event.is_set():
                     break
@@ -2001,8 +2092,9 @@ class App:
                         score = fingerprint_similarity(a["fp"], b["fp"])
                         if score >= threshold:
                             pair_scores[(i, j)] = score
-                    if checked % 100 == 0 or checked == total_pairs:
+                    if checked == total_pairs or (checked % 100 == 0 and time.monotonic() - last_progress_at >= 0.1):
                         self.events.put(("compare_progress", checked, total_pairs, len(files)))
+                        last_progress_at = time.monotonic()
             if self.cancel_event.is_set():
                 self.events.put(("done", [], items, len(files), len(items), None, True))
                 return
@@ -2082,7 +2174,7 @@ class App:
 
             self.events.put(("done", output, items, len(files), len(items), None, self.cancel_event.is_set()))
         except Exception as exc:
-            self.events.put(("done", [], [], 0, 0, str(exc), False))
+            self.events.put(("done", [], items, len(files), len(items), str(exc), self.cancel_event.is_set()))
 
     def _poll(self):
         try:
@@ -2213,43 +2305,7 @@ class App:
                     else:
                         messagebox.showinfo(APP_TITLE, summary)
                 elif msg[0] == "done":
-                    _, rows, inventory, total, ok, error, cancelled = msg
-                    self.progress.configure(value=0)
-                    self.scan_btn.configure(state="normal")
-                    self.stop_btn.configure(state="disabled")
-                    self.is_scanning = False
-                    concert_only = self.scan_mode == "concerts"
-                    self.scan_mode = None
-                    self.scan_btn.configure(text="▶ " + tr("Skanuj"))
-                    self.concert_btn.configure(state="normal", text="♫ " + tr("Znajdź koncertowe"))
-                    if error:
-                        self.count_label.configure(text=tr("Błąd analizy"))
-                        self.scan_counts.set("Znalezione pliki: 0  |  Przeskanowane: 0/0")
-                        self.status.set(tr("Wystąpił błąd podczas analizy."))
-                        self.render_inventory()
-                        messagebox.showerror(APP_TITLE, error)
-                        continue
-                    if not concert_only:
-                        self.duplicate_scan_valid = not cancelled
-                    self.results = rows
-                    self.scanned_items = inventory
-                    self.cache_items = {str(Path(item["path"]).resolve()): item for item in inventory
-                                        if item.get("hash") and item.get("fp")}
-                    self.render_inventory(auto_select=not concert_only and not cancelled)
-                    if self.design == "dashboard":
-                        self.dashboard_status.set("ZATRZYMANO" if cancelled else "ZAKOŃCZONO")
-                        self.dashboard_results.set(str(len(inventory)))
-                    found_files = len(inventory)
-                    self.scan_counts.set(f"Znalezione pliki: {found_files}  |  Przeskanowane: {ok}/{total}")
-                    self.status.set(tr("Skanowanie zatrzymane. Wyświetlono dotychczasowe wyniki.") if cancelled else tr("Zakończono. Sprawdź wyniki przed przenoszeniem."))
-                    if concert_only:
-                        self.status.set(f"Koncertowe: {self.category_counts()[LIVE]} · Do weryfikacji: {self.category_counts()[REVIEW]}. Sprawdź wyniki przed przeniesieniem.")
-                    if not rows and not cancelled and not concert_only:
-                        self.status.set(tr("Zakończono. Nie znaleziono dopasowań."))
-                    if not cancelled and total > 0 and not concert_only:
-                        if messagebox.askyesno(APP_TITLE,
-                            f"Skanowanie zakończone. Przeskanowano {ok} plików MP3.\\n\\nCzy wygenerować plik CSV z nazwą, lokalizacją, tagami MP3 i bitrate?"):
-                            self.export_csv()
+                    self.finish_scan(*msg[1:])
         except queue.Empty:
             pass
         except Exception as exc:
@@ -2259,6 +2315,51 @@ class App:
             except Exception:
                 pass
         self.root.after(100, self._poll)
+
+    def finish_scan(self, rows, inventory, total, ok, error, cancelled):
+        self.progress.configure(value=0)
+        self.scan_btn.configure(state="normal", text="▶ " + tr("Skanuj"))
+        self.stop_btn.configure(state="disabled")
+        self.concert_btn.configure(state="normal", text="♫ " + tr("Znajdź koncertowe"))
+        self.is_scanning = False
+        concert_only = self.scan_mode == "concerts"
+        self.scan_mode = None
+        interrupted = bool(cancelled or error)
+        self.scan_incomplete = interrupted
+        if interrupted:
+            inventory = interrupted_inventory(self._scan_previous_items, self.scanned_items,
+                                              inventory, self.inventory_folder, self.concert_destination.get())
+            rows = []
+            self.filter_name = "all"
+            self.duplicate_scan_valid = False
+        elif not concert_only:
+            self.duplicate_scan_valid = True
+        self._scan_previous_items = []
+        self.results = rows
+        self.scanned_items = inventory
+        self.cache_items = {str(Path(item["path"]).resolve()): item for item in inventory
+                            if item.get("hash") and item.get("fp") and item["fp"][1]}
+        self.render_inventory(auto_select=not concert_only and not interrupted)
+        if self.design == "dashboard":
+            self.dashboard_status.set("ZATRZYMANO" if interrupted else "ZAKOŃCZONO")
+            self.dashboard_results.set(str(len(inventory)))
+        self.scan_counts.set(f"Znalezione pliki: {max(total, len(inventory))}  |  Przeskanowane: {ok}/{max(total, ok)}")
+        if interrupted:
+            self.status.set((tr("Wystąpił błąd podczas analizy.") if error else
+                             tr("Skanowanie zatrzymane. Wyświetlono dotychczasowe wyniki."))
+                            + f" ({len(inventory)})")
+            if error:
+                messagebox.showerror(APP_TITLE, error)
+            return
+        self.status.set(tr("Zakończono. Sprawdź wyniki przed przenoszeniem."))
+        if concert_only:
+            self.status.set(f"Koncertowe: {self.category_counts()[LIVE]} · Do weryfikacji: {self.category_counts()[REVIEW]}. Sprawdź wyniki przed przeniesieniem.")
+        elif not rows:
+            self.status.set(tr("Zakończono. Nie znaleziono dopasowań."))
+        if total > 0 and not concert_only:
+            if messagebox.askyesno(APP_TITLE,
+                f"Skanowanie zakończone. Przeskanowano {ok} plików MP3.\n\nCzy wygenerować plik CSV z nazwą, lokalizacją, tagami MP3 i bitrate?"):
+                self.export_csv()
 
     def _tree_font(self, style_name):
         import tkinter.font as tkfont
@@ -2664,6 +2765,7 @@ class App:
             messagebox.showwarning(APP_TITLE, "Plik CSV nie zawiera rozpoznawalnych wpisów biblioteki.")
             return
         self.cache_items = reusable
+        self.scan_incomplete = False
         self.scanned_items = imported
         self.results = imported_results
         if any(item_category(item)[0] != OTHER for item in imported):
@@ -2769,6 +2871,15 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--set-acoustid-key" in sys.argv:
+        import getpass
+        try:
+            save_acoustid_key(getpass.getpass("AcoustID API key: "))
+        except (OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
+            print("AcoustID: " + str(exc), file=sys.stderr)
+            sys.exit(1)
+        print(tr("Klucz AcoustID zapisano lokalnie."))
+        sys.exit(0)
     try:
         if "--self-test" in sys.argv:
             assert _native_similarity is not None, "C++ core not loaded"

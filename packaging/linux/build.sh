@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 version=1.5.12
+revision=2
+deb_version="$version-$revision"
 name=mp3-duplicate-finder
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
@@ -14,6 +16,7 @@ cp "$work/core/libmp3finder_core.so" source/
 python -m py_compile source/*.py
 python -m unittest discover -s source -p 'test_concerts.py'
 python -m unittest discover -s source -p 'test_artist_clean.py'
+python -m unittest discover -s source -p 'test_scan_cancel.py'
 xvfb-run -a -s '-screen 0 1680x1050x24 -dpi 96' python source/test_desktop_ui.py
 python -m PyInstaller --noconfirm --clean --onefile --noupx \
     --name "$name" --distpath "$work/frozen" --workpath "$work/pyinstaller" \
@@ -63,7 +66,7 @@ for component in python3.10 libpython3.10-stdlib libtcl8.6 libtk8.6 libstdc++6 l
         cp -L "/usr/share/doc/$component/copyright" "$portable/licenses/$component.txt"
     fi
 done
-tar -C "$work" --transform "s,^portable,$name-$version-linux-x86_64," -czf "$out/$name-$version-linux-x86_64.tar.gz" portable
+tar -C "$work" --transform "s,^portable,$name-$version-r$revision-linux-x86_64," -czf "$out/$name-$version-r$revision-linux-x86_64.tar.gz" portable
 # Debian package: frozen executable, desktop entry, notices.
 deb="$work/deb"
 install -d "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/applications" "$deb/usr/share/doc/$name"
@@ -73,7 +76,7 @@ cp -a "$portable"/{README.txt,APP_LICENSE.txt,THIRD_PARTY_NOTICES.txt,licenses} 
 cp "$portable/APP_LICENSE.txt" "$deb/usr/share/doc/$name/copyright"
 cat >"$deb/DEBIAN/control" <<CONTROL
 Package: $name
-Version: $version
+Version: $deb_version
 Section: sound
 Priority: optional
 Architecture: amd64
@@ -82,9 +85,9 @@ Depends: libc6 (>= 2.35), libstdc++6, ffmpeg, libchromaprint-tools, xdg-utils, f
 Description: MP3 Duplicate Finder with native C++ fingerprint comparator
  Find duplicate recordings, inspect MP3 tags and organize music.
 CONTROL
-dpkg-deb --root-owner-group --build "$deb" "$out/${name}_${version}_amd64.deb"
-dpkg-deb --info "$out/${name}_${version}_amd64.deb"
-dpkg-deb --extract "$out/${name}_${version}_amd64.deb" "$work/deb-test"
+dpkg-deb --root-owner-group --build "$deb" "$out/${name}_${deb_version}_amd64.deb"
+dpkg-deb --info "$out/${name}_${deb_version}_amd64.deb"
+dpkg-deb --extract "$out/${name}_${deb_version}_amd64.deb" "$work/deb-test"
 XDG_CONFIG_HOME="$work/config" xvfb-run -a "$work/deb-test/usr/bin/$name" --self-test "$work/test.mp3"
 # RPM is built from the same tested x86_64 ELF; dependencies use executable
 # paths so a distro can choose ffmpeg-free or other suitable providers.
@@ -93,7 +96,7 @@ mkdir -p "$rpmtop"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 cat >"$rpmtop/SPECS/$name.spec" <<SPEC
 Name: $name
 Version: $version
-Release: 1
+Release: $revision
 Summary: MP3 Duplicate Finder with C++ fingerprint comparator
 License: Proprietary and bundled third-party licenses
 BuildArch: x86_64
@@ -123,3 +126,4 @@ cmp "$binary" "$work/rpm-test/usr/bin/$name"
 XDG_CONFIG_HOME="$work/config" xvfb-run -a "$work/rpm-test/usr/bin/$name" --self-test "$work/test.mp3"
 (cd "$out"; sha256sum *.deb *.rpm *.tar.gz > SHA256SUMS.txt; sha256sum -c SHA256SUMS.txt)
 (cd "$out"; for artifact in *.deb *.rpm *.tar.gz; do sha256sum "$artifact" > "$artifact.sha256"; done)
+

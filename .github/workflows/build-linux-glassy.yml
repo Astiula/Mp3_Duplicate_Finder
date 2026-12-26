@@ -31,7 +31,7 @@ jobs:
       - name: Upload DEB package
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-Linux-DEB-amd64
+          name: Mp3-Duplicate-Finder-1.5.12-r2-Linux-DEB-amd64
           path: |
             linux-dist/*.deb
             linux-dist/*.deb.sha256
@@ -39,7 +39,7 @@ jobs:
       - name: Upload RPM package
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-Linux-RPM-x86_64
+          name: Mp3-Duplicate-Finder-1.5.12-r2-Linux-RPM-x86_64
           path: |
             linux-dist/*.rpm
             linux-dist/*.rpm.sha256
@@ -47,8 +47,9 @@ jobs:
       - name: Upload portable archive
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-Linux-Portable-x86_64
+          name: Mp3-Duplicate-Finder-1.5.12-r2-Linux-Portable-x86_64
           path: |
             linux-dist/*.tar.gz
             linux-dist/*.tar.gz.sha256
           if-no-files-found: error
+
