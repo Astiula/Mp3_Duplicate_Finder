@@ -22,7 +22,7 @@ jobs:
       - name: Install build and audio dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++ cmake python3-venv python3-tk xvfb xauth ffmpeg libchromaprint-tools fonts-dejavu-core xdg-utils rpm cpio
+          sudo apt-get install -y --no-install-recommends g++ cmake python3-venv python3-tk xvfb xauth x11-utils desktop-file-utils ffmpeg libchromaprint-tools fonts-dejavu-core xdg-utils rpm cpio
           /usr/bin/python3 -m venv .venv
           .venv/bin/python -m pip install 'pyinstaller>=6.10,<7' 'mutagen>=1.47,<2'
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
@@ -31,7 +31,7 @@ jobs:
       - name: Upload DEB package
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-r2-Linux-DEB-amd64
+          name: Mp3-Duplicate-Finder-1.5.12-r3-Linux-DEB-amd64
           path: |
             linux-dist/*.deb
             linux-dist/*.deb.sha256
@@ -39,7 +39,7 @@ jobs:
       - name: Upload RPM package
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-r2-Linux-RPM-x86_64
+          name: Mp3-Duplicate-Finder-1.5.12-r3-Linux-RPM-x86_64
           path: |
             linux-dist/*.rpm
             linux-dist/*.rpm.sha256
@@ -47,9 +47,10 @@ jobs:
       - name: Upload portable archive
         uses: actions/upload-artifact@v7
         with:
-          name: Mp3-Duplicate-Finder-1.5.12-r2-Linux-Portable-x86_64
+          name: Mp3-Duplicate-Finder-1.5.12-r3-Linux-Portable-x86_64
           path: |
             linux-dist/*.tar.gz
             linux-dist/*.tar.gz.sha256
           if-no-files-found: error
+
 

@@ -26,7 +26,8 @@ except ImportError:
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
-APP_TITLE = "Mp3 Duplicate Finder"
+APP_TITLE = "MP3 Duplicate Finder"
+APP_WM_CLASS = "MP3DuplicateFinder"
 UI_FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 def windows_language():
@@ -153,8 +154,9 @@ def tr(value):
     return TRANSLATIONS.get(value, value) if LANGUAGE == "en" else value
 
 APP_VERSION = "1.5.12"
-# Opcjonalny klucz ze środowiska; zapis użytkownika ma pierwszeństwo.
-ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "").strip()
+# Publiczny klucz klienta aplikacji (zgoda autora na dystrybucję).
+# Lokalny klucz użytkownika i zmienna środowiskowa mogą go zastąpić.
+ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "").strip() or "gjkDh0Wa92"
 UI_DESIGN = "glassy_modern"
 AUTHOR = "Konrad Astachow (Kondar)"
 COPYRIGHT = "© 2026 Konrad Astachow (Kondar). Wszelkie prawa zastrzeżone."
@@ -2858,8 +2860,30 @@ class App:
             f"Zapisano bazę CSV. Liczba plików: {len(self.scanned_items)}. Plik zawiera też dane do pominięcia ponownej analizy niezmienionych nagrań.")
 
 
+def create_root():
+    # The X11 WM_CLASS must match StartupWMClass in our desktop entry;
+    # otherwise GNOME/Zorin groups the window under generic Tk.
+    root = tk.Tk(className=APP_WM_CLASS)
+    root.title(APP_TITLE)
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    source_icons = Path(__file__).resolve().parent.parent / "packaging" / "linux" / "icons"
+    icons = []
+    for size in (256, 48):
+        for path in (base / f"{size}.png", source_icons / f"{size}.png"):
+            if path.is_file():
+                try:
+                    icons.append(tk.PhotoImage(master=root, file=str(path)))
+                    break
+                except tk.TclError:
+                    pass
+    if icons:
+        root.iconphoto(True, *icons)
+        root._app_icons = icons
+    return root
+
+
 def main():
-    root = tk.Tk()
+    root = create_root()
     app = App(root)
     def close():
         app.cancel_event.set()
@@ -2892,7 +2916,10 @@ if __name__ == "__main__":
                 assert decode_audio(file, bundled_tool("ffmpeg"), threading.Event())
                 signature = chromaprint_signature(file, bundled_tool("fpcalc"), threading.Event())
                 assert signature[1] and read_id3_tags(file).get("TPE1") == "Kondar Test"
-            root = tk.Tk()
+            root = create_root()
+            assert root.winfo_class() == APP_WM_CLASS
+            if sys.platform.startswith("linux"):
+                assert len(root._app_icons) == 2, "Application icons missing"
             app = App(root)
             root.update()
             root.destroy()
@@ -2911,7 +2938,7 @@ if __name__ == "__main__":
         except Exception:
             pass
         try:
-            fallback = tk.Tk()
+            fallback = create_root()
             fallback.withdraw()
             messagebox.showerror(
                 APP_TITLE,

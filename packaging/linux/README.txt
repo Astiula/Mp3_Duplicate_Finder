@@ -1,15 +1,15 @@
-MP3 Duplicate Finder 1.5.12 (wydanie Linux r2) — Glassy Desktop C++ (Linux x86_64)
+MP3 Duplicate Finder 1.5.12 (wydanie Linux r3) — Glassy Desktop C++ (Linux x86_64)
 Autor: Konrad Astachow (Kondar), kondar@int.pl
 Wersja linuksowa zachowuje interfejs, odcisk audio przed ID3, koncerty,
 Grupuj / Group, CSV, edycję tagów i odsłuch 15 sekund.
 
 DEB (Zorin OS 17/18, Ubuntu 22.04 lub nowsze, Linux Mint 21 lub nowszy,
 Debian 12/13; x86_64):
-  sudo apt install ./mp3-duplicate-finder_1.5.12-2_amd64.deb
+  sudo apt install ./mp3-duplicate-finder_1.5.12-3_amd64.deb
   mp3-duplicate-finder
 
 RPM (Fedora i inne dystrybucje RPM z odpowiednimi zależnościami; x86_64):
-  sudo dnf install ./mp3-duplicate-finder-1.5.12-2.x86_64.rpm
+  sudo dnf install ./mp3-duplicate-finder-1.5.12-3.x86_64.rpm
   mp3-duplicate-finder
   Pakiet wymaga dostępu do ffmpeg, ffplay i fpcalc z repozytoriów systemu.
   Dostępność zależy od dystrybucji i jej konfiguracji.
@@ -37,9 +37,11 @@ Nie dołączamy ffmpeg, ffplay ani fpcalc: są narzędziami systemowymi.
 Sprawdź sumy SHA256 przed uruchomieniem.
 
 
-AcoustID: uruchom mp3-duplicate-finder --set-acoustid-key i wklej klucz
-przy ukrytym monicie. W GUI: O programie -> Ustaw klucz AcoustID.
-Klucz jest zapisywany lokalnie, wraz z istniejącymi ustawieniami.
+AcoustID: publiczny klucz klienta aplikacji jest wbudowany. Można go
+nadpisać lokalnie: mp3-duplicate-finder --set-acoustid-key lub w GUI:
+O programie -> Ustaw klucz AcoustID.
+Wydanie r3 zawiera własną ikonę i identyfikator okna w doku.
 Przerwanie analizy: program przełącza na Wszystkie, zachowuje odczytane
 odciski i tagi. Niepełne grupy duplikatów nie są sugerowane do przeniesienia.
 Można ponownie kliknąć Skanuj lub zapisać bazę CSV.
+

@@ -4,7 +4,9 @@ Name=MP3 Duplicate Finder
 Comment=Find duplicate recordings and organize music
 Comment[pl]=Wyszukuj duplikaty nagrań i porządkuj muzykę
 Exec=mp3-duplicate-finder
-Icon=audio-x-generic
+Icon=mp3-duplicate-finder
 Terminal=false
-Categories=AudioVideo;Audio;Utility;
-StartupNotify=true
+Categories=AudioVideo;Audio;
+StartupNotify=false
+StartupWMClass=MP3DuplicateFinder
+

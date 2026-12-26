@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 version=1.5.12
-revision=2
+revision=3
 deb_version="$version-$revision"
 name=mp3-duplicate-finder
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,6 +21,8 @@ xvfb-run -a -s '-screen 0 1680x1050x24 -dpi 96' python source/test_desktop_ui.py
 python -m PyInstaller --noconfirm --clean --onefile --noupx \
     --name "$name" --distpath "$work/frozen" --workpath "$work/pyinstaller" \
     --specpath "$work" --add-binary "$root/source/libmp3finder_core.so:." \
+    --add-data "$root/packaging/linux/icons/256.png:." \
+    --add-data "$root/packaging/linux/icons/48.png:." \
     "$root/source/mp3_duplikaty.py"
 binary="$work/frozen/$name"
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=440:sample_rate=44100' \
@@ -32,6 +34,8 @@ file "$binary"
 portable="$work/portable"
 mkdir -p "$portable/licenses"
 install -m 755 "$binary" "$portable/$name"
+install -m 644 packaging/linux/mp3-duplicate-finder.desktop "$portable/"
+install -m 644 packaging/linux/icons/256.png "$portable/$name.png"
 install -m 644 packaging/linux/README.txt "$portable/README.txt"
 cat >"$portable/APP_LICENSE.txt" <<'NOTICE'
 MP3 Duplicate Finder — Copyright © 2026 Konrad Astachow (Kondar).
@@ -72,6 +76,10 @@ deb="$work/deb"
 install -d "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/applications" "$deb/usr/share/doc/$name"
 install -m 755 "$binary" "$deb/usr/bin/$name"
 install -m 644 packaging/linux/mp3-duplicate-finder.desktop "$deb/usr/share/applications/"
+desktop-file-validate "$deb/usr/share/applications/$name.desktop"
+for size in 48 128 256; do
+    install -Dm644 "packaging/linux/icons/$size.png" "$deb/usr/share/icons/hicolor/${size}x${size}/apps/$name.png"
+done
 cp -a "$portable"/{README.txt,APP_LICENSE.txt,THIRD_PARTY_NOTICES.txt,licenses} "$deb/usr/share/doc/$name/"
 cp "$portable/APP_LICENSE.txt" "$deb/usr/share/doc/$name/copyright"
 cat >"$deb/DEBIAN/control" <<CONTROL
@@ -108,11 +116,17 @@ Find duplicate recordings, inspect ID3 tags and organize music.
 %install
 install -Dm755 "$binary" "%{buildroot}%{_bindir}/$name"
 install -Dm644 "$root/packaging/linux/$name.desktop" "%{buildroot}%{_datadir}/applications/$name.desktop"
+install -Dm644 "$root/packaging/linux/icons/48.png" "%{buildroot}%{_datadir}/icons/hicolor/48x48/apps/$name.png"
+install -Dm644 "$root/packaging/linux/icons/128.png" "%{buildroot}%{_datadir}/icons/hicolor/128x128/apps/$name.png"
+install -Dm644 "$root/packaging/linux/icons/256.png" "%{buildroot}%{_datadir}/icons/hicolor/256x256/apps/$name.png"
 install -d "%{buildroot}%{_datadir}/doc/$name"
 cp -a "$portable"/*.txt "$portable/licenses" "%{buildroot}%{_datadir}/doc/$name/"
 %files
 %{_bindir}/$name
 %{_datadir}/applications/$name.desktop
+%{_datadir}/icons/hicolor/48x48/apps/$name.png
+%{_datadir}/icons/hicolor/128x128/apps/$name.png
+%{_datadir}/icons/hicolor/256x256/apps/$name.png
 %{_datadir}/doc/$name
 SPEC
 # Preserve the PyInstaller ELF appended archive; do not strip/objcopy it.
@@ -126,4 +140,5 @@ cmp "$binary" "$work/rpm-test/usr/bin/$name"
 XDG_CONFIG_HOME="$work/config" xvfb-run -a "$work/rpm-test/usr/bin/$name" --self-test "$work/test.mp3"
 (cd "$out"; sha256sum *.deb *.rpm *.tar.gz > SHA256SUMS.txt; sha256sum -c SHA256SUMS.txt)
 (cd "$out"; for artifact in *.deb *.rpm *.tar.gz; do sha256sum "$artifact" > "$artifact.sha256"; done)
+
 
